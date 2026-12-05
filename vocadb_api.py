@@ -461,7 +461,7 @@ if __name__ == "__main__":
             video_ids = ["sm47104468", "sm28636906", "sm40000000"] # テスト用(視聴可能、視聴不可、非公開)
 
             for i, vid in enumerate(video_ids, 1):
-                result = isPlayable_nicovideo_embed_html(vid)
+                result = isPlayable_nicovideo_embed_html(vid, False)
                 print(f"{vid} / 再生可否: {result.get('isPlayable')}, 理由: {result.get('reason')}")
 
                 # テスト用に最後の1件は間隔を空けない
