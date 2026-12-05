@@ -7,6 +7,7 @@ import ctypes
 from ctypes import wintypes
 import asyncio
 import urllib.request
+import webbrowser
 from server import run_server
 from vocadb_api import VocaDBSearchParams, create_music_playlist, isPlayable_nicovideo_embed_html
 import webview
@@ -134,6 +135,8 @@ class PlayerApi:
         except Exception as e:
             print(f"{video_id}の確認中にエラーが発生しました: {e}")
             return {"isPlayable": False, "reason": "Unknown error occurred"}
+    def open_url(self, url: str):
+        webbrowser.open(url)
     def debug_print(self, message: str):
         print("[api debug]: " + message)
 

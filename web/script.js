@@ -87,10 +87,10 @@ async function CheckTrack(index) {
     while (!isPlayable && playlist.length > index) {
         const track = playlist[index];
         if (track.service === "NicoNicoDouga") {
-            window.pywebview.api.debug_print(`${index}番目の楽曲の確認: API呼び出し${counter + 1}回目 / videoId: ${track.videoId}`);
-            const res = await window.pywebview.api.check_niconico_playable(track.videoId);
+            window.pywebview.api.debug_print(`${index}番目の楽曲の確認: API呼び出し${counter + 1}回目 / videoId: ${track.niconico_videoId}`);
+            const res = await window.pywebview.api.check_niconico_playable(track.niconico_videoId);
             isPlayable = res.isPlayable;
-            window.pywebview.api.debug_print(`${index}番目の楽曲の確認結果: ${isPlayable ? "再生可能" : "再生不可"} / videoId: ${track.videoId}`);
+            window.pywebview.api.debug_print(`${index}番目の楽曲の確認結果: ${isPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
             await sleep(700); // ニコニコ動画のアクセス制限を避けるために0.7秒待機
 
             if (!isPlayable) {
@@ -103,7 +103,7 @@ async function CheckTrack(index) {
             counter++;
         }
         else {
-            window.pywebview.api.debug_print(`${index}番目の楽曲はYouTubeなので確認不要 / videoId: ${track.videoId}`);
+            window.pywebview.api.debug_print(`${index}番目の楽曲はYouTubeなので確認不要 / videoId: ${track.youtube_videoId}`);
             isPlayable = true;
             if (track.niconico_videoId != null) {
                 window.pywebview.api.debug_print(`ニコニコ動画のリンクを確認します / videoId: ${track.niconico_videoId}`);
@@ -140,6 +140,20 @@ async function CheckAllTracks() {
 document.getElementById("play-button").addEventListener("click", async () => { 
     await startPlaylist();
 });
+
+function openYouTube() {
+    const song = playlist[currentIndex];
+    if (song && song.youtube_videoId) {
+        window.pywebview.api.open_url(`https://youtu.be/${song.youtube_videoId}`);
+    }
+}
+
+function openNicoNico() {
+    const song = playlist[currentIndex];
+    if (song && song.niconico_videoId) {
+        window.pywebview.api.open_url(`https://nico.ms/${song.niconico_videoId}`);
+    }
+}
 
 // 現在の曲を再生
 
@@ -179,11 +193,11 @@ function playCurrentSong() {
     // 再生対象を表示
     if (song.service === "Youtube") {
         youtubeContainer.hidden = false;
-        playYouTube(song.videoId);
+        playYouTube(song.youtube_videoId);
 
     } else if (song.service === "NicoNicoDouga") {
         nicoContainer.hidden = false;
-        playNicoNico(song.videoId);
+        playNicoNico(song.niconico_videoId);
 
     } else {
         console.error("未対応のサービス:", song.service);
@@ -193,6 +207,18 @@ function playCurrentSong() {
 
     songTitleElement.textContent = song.musicName;
     songArtistElement.textContent = song.artistName;
+
+    if (song.youtube_videoId) {
+        document.getElementById("open-youtube-button").hidden = false;
+    } else {
+        document.getElementById("open-youtube-button").hidden = true;
+    }
+
+    if (song.niconico_videoId) {
+        document.getElementById("open-nico-button").hidden = false;
+    } else {
+        document.getElementById("open-nico-button").hidden = true;
+    }
 
     isPlaying = true;
     nextButton.hidden = false;

@@ -224,18 +224,24 @@ def filter_youtube_ids(
     api_key = os.getenv("YOUTUBE_API_KEY")
     youtube = build("youtube", "v3", developerKey=api_key)
     
-    filtered_ids = {"data": [], "error": None}
+    filtered_ids = {"data": [], "not_embedded": [], "error": None}
+
 
     try:
         for ids in request_video_ids:
             request = youtube.videos().list(
-                part="statistics",
+                part="statistics,status",
                 id=",".join(ids),
             )
             # 非公開・削除済み動画は結果自体から除外され、エラーも発生しない。
             response = request.execute()
 
             for item in response.get("items", []):
+                status = item.get("status", {})
+                if not status.get("embeddable", False):   # 埋め込み不可を除外
+                    filtered_ids["not_embedded"].append(item["id"])
+                    continue
+
                 view_count_str = item.get("statistics", {}).get("viewCount")
                 if view_count_str is None:
                     continue
@@ -413,29 +419,32 @@ def create_music_playlist(
         youtube_pv = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in filtered_youtube_ids["data"]), None)
         niconico_pv = next((pv for pv in pvs if pv.get("service") == "NicoNicoDouga" and pv.get("pvId") in filtered_niconico_ids["data"]), None)
 
+        not_embedded_youtube = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in filtered_youtube_ids["not_embedded"]), None)
+
         if youtube_pv is not None:
             append_data = {
                 "musicName": song.get("name", "（不明のタイトル）"),
                 "artistName": song.get("artistString", "（不明のアーティスト）"),
                 "service": "Youtube",
-                "videoId": youtube_pv["pvId"],
-                "youtube_url": f"https://youtu.be/{youtube_pv['pvId']}"
+                "youtube_videoId": youtube_pv["pvId"],
+                "niconico_videoId": None
             }
             if niconico_pv is not None:
-                append_data["niconico_url"] = f"https://nico.ms/{niconico_pv['pvId']}"
                 append_data["niconico_videoId"] = niconico_pv["pvId"]
-            else:
-                append_data["niconico_url"] = None
-                append_data["niconico_videoId"] = None
+            
             playlist["data"].append(append_data)
         elif niconico_pv is not None:
-            playlist["data"].append({
+            append_data = {
                 "musicName": song.get("name", "（不明のタイトル）"),
                 "artistName": song.get("artistString", "（不明のアーティスト）"),
                 "service": "NicoNicoDouga",
-                "videoId": niconico_pv["pvId"],
-                "niconico_url": f"https://nico.ms/{niconico_pv['pvId']}"
-            })
+                "youtube_videoId": None,
+                "niconico_videoId": niconico_pv["pvId"]
+            }
+            if not_embedded_youtube is not None:
+                append_data["youtube_videoId"] = not_embedded_youtube["pvId"]
+            
+            playlist["data"].append(append_data)
 
     random.shuffle(playlist["data"])  # プレイリストをランダムに並び替える
 
