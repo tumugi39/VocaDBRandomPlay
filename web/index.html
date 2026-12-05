@@ -1,0 +1,75 @@
+
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>ボカロ曲ランダム再生</title>
+
+  <style>
+    body {
+      font-family: sans-serif;
+      background: #181818;
+      color: #fff;
+      padding: 20px;
+    }
+
+    .video-box {
+      margin-bottom: 30px;
+    }
+
+    iframe {
+      border: none;
+      border-radius: 8px;
+    }
+
+    #player-container {
+      width: 100%;
+    }
+
+    #youtube-player {
+      width: 100%;
+    }
+
+    #nico-container iframe {
+      max-width: 100%;
+    }
+
+    #song-info {
+      margin-top: 10px;
+    }
+
+    #song-title {
+      font-weight: bold;
+      font-size: 1.2em;
+    }
+
+    #song-artist {
+      font-size: 0.9em;
+    }
+  </style>
+
+  <script src="./script.js" defer></script>
+</head>
+<body>
+  <div class="video-box">
+    <h3>ボカロ曲ランダム再生</h3>
+
+    <button id="play-button">再生</button><button id="next-button" onclick="nextSong()" hidden>次へ</button>
+
+    <div id="song-info" hidden>
+      <p id="song-title"></p>
+      <p id="song-artist"></p>
+    </div>
+
+    <div id="player-container">
+      <!-- YouTube -->
+      <div id="youtube-container" hidden>
+        <div id="youtube-player"></div>
+      </div>
+
+      <!-- ニコニコ動画 -->
+      <div id="nico-container" hidden></div>
+    </div>
+  </div>
+</body>
+</html>
