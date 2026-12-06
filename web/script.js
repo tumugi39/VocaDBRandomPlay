@@ -16,11 +16,15 @@ let isAdvancing = false; // nextSong() の多重実行防止用
 let nicoClickTimerId = null; // ニコニコ再生クリック用 setTimeout ハンドル
 let currentPlayToken = 0; // 曲切替トークン（古いiframe load / setTimeout の誤発火防止）
 
+async function printDebug(message) {
+    printDebug(message);
+}
+
 const playButton = document.getElementById("play-button");
 const nextButton = document.getElementById("next-button");
 
 window.addEventListener("click", (event) => {
-    console.log("クリックイベント:", event.x, event.y);
+    printDebug("クリックイベント:", event.x, event.y);
 });
 
 // YouTube IFrame APIの読み込み
@@ -156,13 +160,13 @@ async function verifyNextTrack(gen) {
             const ok = await waitForNicoRateLimit(gen);
             if (!ok) return false;
 
-            window.pywebview.api.debug_print(`${index}番目の楽曲の確認: API呼び出し${counter + 1}回目 / videoId: ${track.niconico_videoId}`);
+            printDebug(`${index}番目の楽曲の確認: API呼び出し${counter + 1}回目 / videoId: ${track.niconico_videoId}`);
             const res = await window.pywebview.api.check_niconico_playable(track.niconico_videoId);
             lastNicoCheckTime = Date.now();
             if (gen !== playlistGeneration) return false;
 
             const isPlayable = Boolean(res && res.isPlayable);
-            window.pywebview.api.debug_print(`${index}番目の楽曲の確認結果: ${isPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
+            printDebug(`${index}番目の楽曲の確認結果: ${isPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
 
             if (!isPlayable) {
                 playlist.splice(index, 1); // 再生不可ならプレイリストから削除
@@ -173,18 +177,18 @@ async function verifyNextTrack(gen) {
             finalCheckIndex = index;
             return true;
         } else {
-            window.pywebview.api.debug_print(`${index}番目の楽曲はYouTubeなので確認不要 / videoId: ${track.youtube_videoId}`);
+            printDebug(`${index}番目の楽曲はYouTubeなので確認不要 / videoId: ${track.youtube_videoId}`);
             if (track.niconico_videoId != null) {
                 const ok = await waitForNicoRateLimit(gen);
                 if (!ok) return false;
 
-                window.pywebview.api.debug_print(`ニコニコ動画のリンクを確認します / videoId: ${track.niconico_videoId}`);
+                printDebug(`ニコニコ動画のリンクを確認します / videoId: ${track.niconico_videoId}`);
                 const res = await window.pywebview.api.check_niconico_playable(track.niconico_videoId, true);
                 lastNicoCheckTime = Date.now();
                 if (gen !== playlistGeneration) return false;
 
                 const isLinkPlayable = Boolean(res && res.isPlayable);
-                window.pywebview.api.debug_print(`ニコニコ動画のリンク確認結果: ${isLinkPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
+                printDebug(`ニコニコ動画のリンク確認結果: ${isLinkPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
                 if (!isLinkPlayable) {
                     track.niconico_videoId = null; // 削除済みならリンクを削除
                 }
@@ -215,14 +219,14 @@ async function ensureTrackChecked(targetIndex, gen) {
 }
 
 async function checkAllTracks(gen) {
-    window.pywebview.api.debug_print("全楽曲の再生確認開始");
+    printDebug("全楽曲の再生確認開始");
 
     while (gen === playlistGeneration && !isAllChecked) {
         await ensureTrackChecked(finalCheckIndex + 1, gen);
     }
 
     if (gen === playlistGeneration) {
-        window.pywebview.api.debug_print("全楽曲の再生確認完了\n\n最終プレイリスト\n" + JSON.stringify(playlist));
+        printDebug("全楽曲の再生確認完了\n\n最終プレイリスト\n" + JSON.stringify(playlist));
     }
 }
 
@@ -256,7 +260,7 @@ function playCurrentSong() {
     }
     
     if (currentIndex >= playlist.length) {
-        console.log("プレイリスト終了！");
+        printDebug("プレイリスト終了！");
         isPlaying = false;
         nextButton.hidden = true;
         return;
@@ -264,7 +268,7 @@ function playCurrentSong() {
 
     const song = playlist[currentIndex];
 
-    console.log(`再生開始: ${song.musicName} / ${song.artistName}`);
+    printDebug(`再生開始: ${song.musicName} / ${song.artistName}`);
 
     const youtubeContainer =
         document.getElementById("youtube-container");
@@ -378,6 +382,11 @@ function playYouTube(videoId) {
     }
 }
 
+const NICO_INITIAL_CLICK_DELAY_MS = 1000;
+const NICO_RETRY_INTERVAL_MS = 2000;
+const NICO_MAX_CLICK_ATTEMPTS = 3;
+const NICO_FINAL_WAIT_MS = 2500;
+
 // ニコニコ動画再生（公式scriptを隔離iframe内で実行してno-referrerにする）
 function playNicoNico(videoId, playToken) {
     clearNicoClickTimer();
@@ -419,25 +428,60 @@ function playNicoNico(videoId, playToken) {
         </html>
     `;
 
-    // 親ページ側で外側のフレームのサイズを計測し、クリックする
+    const attemptNicoClick = async (attempt) => {
+        nicoClickTimerId = null;
+        if (playToken !== currentPlayToken) return;
+
+        if (!(window.pywebview && window.pywebview.api)) {
+            console.error("pywebview APIが利用できません");
+            return;
+        }
+
+        const isRetry = attempt > 1;
+        if (isRetry && window.pywebview.api.is_nico_playing) {
+            const started = await window.pywebview.api.is_nico_playing();
+            if (playToken !== currentPlayToken || started) return;
+        }
+
+        const rect = sandboxFrame.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+            const cssX = rect.left + rect.width / 2;
+            const cssY = rect.top + rect.height / 2;
+            const res = await window.pywebview.api.trigger_nico_click(cssX, cssY, isRetry);
+            if (playToken !== currentPlayToken) return;
+            if (res && res.already_playing) return;
+            if (res && !res.ok) {
+                console.error("ニコニコ動画クリック失敗:", res.reason);
+            }
+        }
+
+        if (playToken !== currentPlayToken) return;
+
+        if (attempt < NICO_MAX_CLICK_ATTEMPTS) {
+            nicoClickTimerId = setTimeout(() => {
+                attemptNicoClick(attempt + 1);
+            }, NICO_RETRY_INTERVAL_MS);
+        } else {
+            nicoClickTimerId = setTimeout(async () => {
+                nicoClickTimerId = null;
+                if (playToken !== currentPlayToken) return;
+                if (window.pywebview && window.pywebview.api && window.pywebview.api.is_nico_playing) {
+                    const started = await window.pywebview.api.is_nico_playing();
+                    if (playToken !== currentPlayToken || started) return;
+                    console.warn("ニコニコ動画の再生開始を確認できなかったためスキップします");
+                    nextSong();
+                }
+            }, NICO_FINAL_WAIT_MS);
+        }
+    };
+
+    // 親ページ側で外側のフレームのCSS座標を計測し、CDPでクリックする
     sandboxFrame.addEventListener("load", () => {
         if (playToken !== currentPlayToken) return;
         clearNicoClickTimer();
         nicoClickTimerId = setTimeout(() => {
-            nicoClickTimerId = null;
-            if (playToken !== currentPlayToken) return;
-            sandboxFrame.focus();
-            if (window.pywebview && window.pywebview.api) {
-                const dpr = window.devicePixelRatio || 1;
-                const rect = sandboxFrame.getBoundingClientRect();
-                window.pywebview.api.trigger_nico_click(
-                    (rect.left + rect.width / 2) * dpr,
-                    (rect.top + rect.height / 2) * dpr
-                );
-            } else {
-                console.error("pywebview APIが利用できません");
-            }
-        }, 1000);
+            attemptNicoClick(1);
+        }, NICO_INITIAL_CLICK_DELAY_MS);
     });
 
     container.appendChild(sandboxFrame);

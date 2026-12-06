@@ -3,8 +3,7 @@ import threading
 import time
 import sys
 import os
-import ctypes
-from ctypes import wintypes
+import json
 import asyncio
 import urllib.request
 import webbrowser
@@ -28,88 +27,111 @@ STATUS_MAP = {
 
 WINDOW_TITLE = "VocaDB Random Play"
 
-user32 = ctypes.windll.user32
-# Windows API 構造体の定義
-MOUSEEVENTF_MOVE = 0x0001
-MOUSEEVENTF_LEFTDOWN = 0x0002
-MOUSEEVENTF_LEFTUP = 0x0004
-MOUSEEVENTF_ABSOLUTE = 0x8000
-MOUSEEVENTF_VIRTUALDESK = 0x4000
-INPUT_MOUSE = 0
-class POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [
-        ("dx", wintypes.LONG),
-        ("dy", wintypes.LONG),
-        ("mouseData", wintypes.DWORD),
-        ("dwFlags", wintypes.DWORD),
-        ("time", wintypes.DWORD),
-        ("dwExtraInfo", ctypes.POINTER(wintypes.ULONG)),
-    ]
-
-class INPUT(ctypes.Structure):
-    _fields_ = [("type", wintypes.DWORD), ("mi", MOUSEINPUT)]
-
 class PlayerApi:
     def __init__(self):
         self._window = None
         self._watcher = None
 
-    def trigger_nico_click(self, view_x, view_y):
+    def _call_cdp(self, method: str, params: dict, timeout: float = 5.0) -> str:
+        native = getattr(self._window, "native", None)
+        browser = getattr(native, "browser", None)
+        webview_ctrl = getattr(native, "webview", None)
+        scheduler = getattr(browser, "syncContextTaskScheduler", None)
+
+        if webview_ctrl is None or browser is None:
+            raise RuntimeError("WebView2 コントロールを取得できません")
+        if getattr(webview_ctrl, "IsDisposed", False):
+            raise RuntimeError("WebView2 コントロールは既に破棄されています")
+
+        from System import Action, Func, Object, String
+        from System.Threading.Tasks import Task
+
+        params_json = json.dumps(params)
+        semaphore = threading.Semaphore(0)
+        result_box = {"result": None, "error": None}
+
+        def _on_done(task):
+            try:
+                if task.IsFaulted:
+                    result_box["error"] = str(task.Exception)
+                elif task.IsCanceled:
+                    result_box["error"] = "CDP task canceled"
+                else:
+                    result_box["result"] = task.Result
+            except Exception as e:
+                result_box["error"] = str(e)
+            finally:
+                semaphore.release()
+
+        def _invoke_on_ui():
+            try:
+                core = webview_ctrl.CoreWebView2
+                if core is None:
+                    result_box["error"] = "CoreWebView2 が初期化されていません"
+                    semaphore.release()
+                    return None
+                task = core.CallDevToolsProtocolMethodAsync(method, params_json)
+                if scheduler is not None:
+                    task.ContinueWith(Action[Task[String]](_on_done), scheduler)
+                else:
+                    task.ContinueWith(Action[Task[String]](_on_done))
+            except Exception as e:
+                result_box["error"] = str(e)
+                semaphore.release()
+            return None
+
+        webview_ctrl.Invoke(Func[Object](_invoke_on_ui))
+        if not semaphore.acquire(timeout=timeout):
+            raise TimeoutError(f"CDP {method} がタイムアウトしました")
+        if result_box["error"] is not None:
+            raise RuntimeError(result_box["error"])
+        return result_box["result"]
+
+    def trigger_nico_click(self, view_x: float, view_y: float, is_retry: bool = False) -> dict:
         if sys.platform != "win32":
             print("macOSやLinuxではこの機能は準備中です。")
-            return
-        user32 = ctypes.windll.user32
+            return {"ok": False, "already_playing": False, "reason": "Windows以外では未対応です"}
 
-        # 1. ウィンドウ取得（※実際のウィンドウタイトルに書き換えてください）
-        hwnd = user32.FindWindowW(None, WINDOW_TITLE)
-        if not hwnd:
-            return
+        if is_retry and self._watcher and self._watcher.has_nico_started():
+            return {"ok": True, "already_playing": True, "reason": None}
 
-        # 2. Web表示領域の左上をスクリーン座標に変換
-        pt = POINT(0, 0)
-        user32.ClientToScreen(hwnd, ctypes.byref(pt))
-        target_x = pt.x + int(view_x)
-        target_y = pt.y + int(view_y)
+        x = float(view_x)
+        y = float(view_y)
 
-        # 3. 現在のカーソル位置を記憶
-        orig_pos = POINT()
-        user32.GetCursorPos(ctypes.byref(orig_pos))
-
-        # 4. SendInput用の絶対座標（0〜65535の正規化座標）に変換
-        screen_w = user32.GetSystemMetrics(0)
-        screen_h = user32.GetSystemMetrics(1)
-
-        def to_abs(x, y):
-            return int(x * 65535 / screen_w), int(y * 65535 / screen_h)
-
-        tx, ty = to_abs(target_x, target_y)
-        ox, oy = to_abs(orig_pos.x, orig_pos.y)
-
-        # 5. 「移動 → クリック押下 → クリック解放 → 元に戻る」を4連続の配列にする
-        flags_move = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE
-        inputs = (INPUT * 4)(
-            INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=tx, dy=ty, dwFlags=flags_move)),
-            INPUT(
-                type=INPUT_MOUSE,
-                mi=MOUSEINPUT(dx=tx, dy=ty, dwFlags=MOUSEEVENTF_LEFTDOWN),
-            ),
-            INPUT(
-                type=INPUT_MOUSE,
-                mi=MOUSEINPUT(dx=tx, dy=ty, dwFlags=MOUSEEVENTF_LEFTUP),
-            ),
-            INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx=ox, dy=oy, dwFlags=flags_move)),
-        )
-
-        # 6. ウィンドウを前面にして一括送信（sleep一切なし）
-        user32.SetForegroundWindow(hwnd)
-        user32.SendInput(4, ctypes.byref(inputs), ctypes.sizeof(INPUT))
+        try:
+            self._call_cdp("Input.dispatchMouseEvent", {
+                "type": "mouseMoved",
+                "x": x,
+                "y": y,
+            })
+            self._call_cdp("Input.dispatchMouseEvent", {
+                "type": "mousePressed",
+                "x": x,
+                "y": y,
+                "button": "left",
+                "buttons": 1,
+                "clickCount": 1,
+            })
+            self._call_cdp("Input.dispatchMouseEvent", {
+                "type": "mouseReleased",
+                "x": x,
+                "y": y,
+                "button": "left",
+                "buttons": 0,
+                "clickCount": 1,
+            })
+        except Exception as e:
+            print(f"CDP クリック送信に失敗しました: {e}")
+            return {"ok": False, "already_playing": False, "reason": str(e)}
 
         if self._watcher:
             # クリック実行を通知し、再生開始後の終了検知を準備する
-            self._watcher.arm_nico_end_detection()
+            self._watcher.arm_nico_end_detection(reset=not is_retry)
+
+        return {"ok": True, "already_playing": False, "reason": None}
+
+    def is_nico_playing(self) -> bool:
+        return bool(self._watcher and self._watcher.has_nico_started())
 
     def on_play_current_song(self):
         # JS側の playCurrentSong() 開始時に呼び出して監視をリセットする
@@ -156,14 +178,32 @@ class MediaSessionWatcher:
         self.nico_click_triggered = False
         self.nico_has_played = False
 
-    def arm_nico_end_detection(self):
+    def arm_nico_end_detection(self, reset: bool = True):
         """trigger_nico_click() 実行時に呼ばれる"""
         self.nico_click_triggered = True
-        self.nico_has_played = False
+        if reset:
+            self.nico_has_played = False
         if self.current_session:
-            status = self.current_session.get_playback_info().playback_status
-            if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING:
-                self.nico_has_played = True
+            try:
+                status = self.current_session.get_playback_info().playback_status
+                if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING:
+                    self.nico_has_played = True
+            except Exception:
+                pass
+
+    def has_nico_started(self) -> bool:
+        """クリック後にニコニコ動画が再生開始したかを返す"""
+        if self.nico_has_played:
+            return True
+        if self.nico_click_triggered and self.current_session:
+            try:
+                status = self.current_session.get_playback_info().playback_status
+                if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING:
+                    self.nico_has_played = True
+                    return True
+            except Exception:
+                pass
+        return False
 
     def disarm_nico_end_detection(self):
         """playCurrentSong() 実行時に呼ばれ、切り替え中の誤検知を防ぐ"""
@@ -265,7 +305,9 @@ def configure_webview_autoplay():
     if sys.platform == "win32":
         # Windows (WebView2) 用：webview.settings ではなく環境変数に設定する
         os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-            "--autoplay-policy=no-user-gesture-required"
+            "--autoplay-policy=no-user-gesture-required "
+            "--disable-background-timer-throttling "
+            "--disable-renderer-backgrounding"
         )
     elif sys.platform == "darwin":
         # macOS (WKWebView) 用
