@@ -119,10 +119,12 @@ class PlayerApi:
     def get_new_playlist(self, params: dict | None = None):
         print("プレイリスト取得開始 params: ", params)
 
-        if params is None:
-            search_params = VocaDBSearchParams()
-        else:
-            search_params = VocaDBSearchParams(**params)
+        try:
+            search_params = VocaDBSearchParams.from_dict(params)
+        except (TypeError, ValueError) as e:
+            error_msg = f"検索パラメータが不正です: {e}"
+            print(error_msg)
+            return {"data": [], "error": error_msg, "warnings": []}
 
         playlist = create_music_playlist(search_params)
 

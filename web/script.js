@@ -9,7 +9,14 @@ let isPlaying = false;
 
 let finalCheckIndex = -1; // 最終確認済みのインデックスを追跡する変数(後々プレイリスト表示を行う際に、未確認の楽曲を非表示にするために使う)
 let isAllChecked = false; // 全ての楽曲が確認済みかどうかを追跡するフラグ
+let playlistGeneration = 0; // プレイリスト世代管理（古い非同期ループの抑止用）
+let currentCheckPromise = null; // トラック確認の直列実行用
+let lastNicoCheckTime = 0; // ニコニコ動画APIの連続アクセス間隔制御用
+let isAdvancing = false; // nextSong() の多重実行防止用
+let nicoClickTimerId = null; // ニコニコ再生クリック用 setTimeout ハンドル
+let currentPlayToken = 0; // 曲切替トークン（古いiframe load / setTimeout の誤発火防止）
 
+const playButton = document.getElementById("play-button");
 const nextButton = document.getElementById("next-button");
 
 window.addEventListener("click", (event) => {
@@ -28,21 +35,39 @@ const songArtistElement = document.getElementById("song-artist");
 async function fetchPlaylist(params) {
     try {
         const result = await window.pywebview.api.get_new_playlist(params);
+        if (result.warnings && result.warnings.length > 0) {
+            console.warn("プレイリスト取得時の警告:", result.warnings);
+        }
         if (result.error != null) {
-            throw new Error(result  .error);
+            throw new Error(result.error);
         } else if (!result.data || result.data.length === 0) {
             throw new Error("検索結果が空です。");
         }
-        return result.data; // ← ここで直接配列（result.data）を返すように統一
+        return {
+            data: result.data,
+            error: null,
+            warnings: result.warnings || []
+        };
     } catch (e) {
         console.error("プレイリスト取得エラー:", e);
-        return [];
+        return {
+            data: [],
+            error: e.message || String(e),
+            warnings: []
+        };
     }
 }
 
 async function waitForPywebviewApi() {
     while (!(window.pywebview && window.pywebview.api)) {
         await sleep(100); // 0.1秒ごとに確認
+    }
+}
+
+function clearNicoClickTimer() {
+    if (nicoClickTimerId !== null) {
+        clearTimeout(nicoClickTimerId);
+        nicoClickTimerId = null;
     }
 }
 
@@ -54,87 +79,151 @@ async function startPlaylist(params = null) {
         return;
     }
 
+    const gen = ++playlistGeneration;
+    clearNicoClickTimer();
+    currentPlayToken++;
+    pendingYouTubeId = null;
     finalCheckIndex = -1; // 最終確認済みのインデックスをリセット
     isAllChecked = false; // 全ての楽曲が確認済みかどうかをリセット
-    playlist = await fetchPlaylist(params); // ← params を渡す＆直接 playlist に代入
+    isAdvancing = false;
+    nextButton.disabled = false;
+    playButton.disabled = true;
 
-    await waitForPywebviewApi();
+    try {
+        await waitForPywebviewApi();
+        if (gen !== playlistGeneration) return;
 
-    await CheckTrack(0); // 一旦最初の楽曲が再生可能か確認(プレイリストが空でも動作する)
-    if (!playlist || playlist.length === 0) { // 確認時にプレイリストが空になる場合もあるため
-        console.error("プレイリストが空です。");
-        return;
+        const fetched = await fetchPlaylist(params);
+        if (gen !== playlistGeneration) return;
+
+        if (fetched.error != null) {
+            alert(`プレイリストの取得に失敗しました: ${fetched.error}`);
+            return;
+        }
+
+        playlist = fetched.data;
+
+        await ensureTrackChecked(0, gen); // 一旦最初の楽曲が再生可能か確認(プレイリストが空でも動作する)
+        if (gen !== playlistGeneration) return;
+
+        if (!playlist || playlist.length === 0) { // 確認時にプレイリストが空になる場合もあるため
+            console.error("プレイリストが空です。");
+            alert("再生可能な楽曲が見つかりませんでした。");
+            return;
+        }
+        currentIndex = 0;
+        const songDataElement = document.getElementById("song-info");
+        if (songDataElement.hidden) {
+            songDataElement.hidden = false;
+        }
+        playCurrentSong();
+        checkAllTracks(gen); // 後は非同期で残りを確認する
+    } finally {
+        if (gen === playlistGeneration) {
+            playButton.disabled = false;
+        }
     }
-    finalCheckIndex = 0; // 最初の楽曲は確認済みとしてマーク
-    currentIndex = 0;
-    const songDataElement = document.getElementById("song-info");
-    if (songDataElement.hidden) {
-        songDataElement.hidden = false;
-    }
-    playCurrentSong();
-    CheckAllTracks(); // 後は非同期で残りを確認する
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function CheckTrack(index) {
+async function waitForNicoRateLimit(gen) {
+    if (lastNicoCheckTime > 0) {
+        const elapsed = Date.now() - lastNicoCheckTime;
+        if (elapsed < 700) {
+            await sleep(700 - elapsed);
+            if (gen !== playlistGeneration) return false;
+        }
+    }
+    return true;
+}
 
-    let isPlayable = false;
+async function verifyNextTrack(gen) {
+    if (gen !== playlistGeneration) return false;
 
-    if (!playlist || playlist.length === 0) return;
+    const index = finalCheckIndex + 1;
+    if (!playlist || index >= playlist.length) {
+        isAllChecked = true;
+        return false;
+    }
 
     let counter = 0;
-    while (!isPlayable && playlist.length > index) {
+    while (index < playlist.length) {
+        if (gen !== playlistGeneration) return false;
+
         const track = playlist[index];
         if (track.service === "NicoNicoDouga") {
+            const ok = await waitForNicoRateLimit(gen);
+            if (!ok) return false;
+
             window.pywebview.api.debug_print(`${index}番目の楽曲の確認: API呼び出し${counter + 1}回目 / videoId: ${track.niconico_videoId}`);
             const res = await window.pywebview.api.check_niconico_playable(track.niconico_videoId);
-            isPlayable = res.isPlayable;
+            lastNicoCheckTime = Date.now();
+            if (gen !== playlistGeneration) return false;
+
+            const isPlayable = Boolean(res && res.isPlayable);
             window.pywebview.api.debug_print(`${index}番目の楽曲の確認結果: ${isPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
-            await sleep(700); // ニコニコ動画のアクセス制限を避けるために0.7秒待機
 
             if (!isPlayable) {
                 playlist.splice(index, 1); // 再生不可ならプレイリストから削除
-            }
-            else {
-                break; // 再生可能ならループを抜ける
+                counter++;
+                continue;
             }
 
-            counter++;
-        }
-        else {
+            finalCheckIndex = index;
+            return true;
+        } else {
             window.pywebview.api.debug_print(`${index}番目の楽曲はYouTubeなので確認不要 / videoId: ${track.youtube_videoId}`);
-            isPlayable = true;
             if (track.niconico_videoId != null) {
+                const ok = await waitForNicoRateLimit(gen);
+                if (!ok) return false;
+
                 window.pywebview.api.debug_print(`ニコニコ動画のリンクを確認します / videoId: ${track.niconico_videoId}`);
                 const res = await window.pywebview.api.check_niconico_playable(track.niconico_videoId, true);
-                window.pywebview.api.debug_print(`ニコニコ動画のリンク確認結果: ${res.isPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
-                if (!res.isPlayable) {
+                lastNicoCheckTime = Date.now();
+                if (gen !== playlistGeneration) return false;
+
+                const isLinkPlayable = Boolean(res && res.isPlayable);
+                window.pywebview.api.debug_print(`ニコニコ動画のリンク確認結果: ${isLinkPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
+                if (!isLinkPlayable) {
                     track.niconico_videoId = null; // 削除済みならリンクを削除
-                    track.niconico_url = null; // 削除済みならリンクを削除
                 }
-                await sleep(700);
             }
-            break; // YouTubeは確認不要なのでループを抜ける
+            finalCheckIndex = index;
+            return true;
         }
     }
 
+    if (gen === playlistGeneration) {
+        isAllChecked = true;
+    }
+    return false;
 }
 
-async function CheckAllTracks() {
+async function ensureTrackChecked(targetIndex, gen) {
+    while (gen === playlistGeneration && finalCheckIndex < targetIndex && !isAllChecked) {
+        if (!currentCheckPromise) {
+            const p = verifyNextTrack(gen).finally(() => {
+                if (currentCheckPromise === p) {
+                    currentCheckPromise = null;
+                }
+            });
+            currentCheckPromise = p;
+        }
+        await currentCheckPromise;
+    }
+}
+
+async function checkAllTracks(gen) {
     window.pywebview.api.debug_print("全楽曲の再生確認開始");
 
-    for (let i = 1; i < playlist.length; i++) {
-        await CheckTrack(i);
-        if (i < playlist.length) {
-            finalCheckIndex = i; // 確認済みのインデックスを更新
-        }
-        else {
-            break; // これ以上確認する曲がない場合はループを抜ける
-        }
+    while (gen === playlistGeneration && !isAllChecked) {
+        await ensureTrackChecked(finalCheckIndex + 1, gen);
     }
-    isAllChecked = true; // 全ての楽曲が確認済みであることをマーク
-    window.pywebview.api.debug_print("全楽曲の再生確認完了\n\n最終プレイリスト\n"+JSON.stringify(playlist));
+
+    if (gen === playlistGeneration) {
+        window.pywebview.api.debug_print("全楽曲の再生確認完了\n\n最終プレイリスト\n" + JSON.stringify(playlist));
+    }
 }
 
 document.getElementById("play-button").addEventListener("click", async () => { 
@@ -157,7 +246,11 @@ function openNicoNico() {
 
 // 現在の曲を再生
 
-function playCurrentSong() {    
+function playCurrentSong() {
+    clearNicoClickTimer();
+    const playToken = ++currentPlayToken;
+    pendingYouTubeId = null;
+
     if (window.pywebview && window.pywebview.api && window.pywebview.api.on_play_current_song) {
         window.pywebview.api.on_play_current_song();
     }
@@ -197,7 +290,7 @@ function playCurrentSong() {
 
     } else if (song.service === "NicoNicoDouga") {
         nicoContainer.hidden = false;
-        playNicoNico(song.niconico_videoId);
+        playNicoNico(song.niconico_videoId, playToken);
 
     } else {
         console.error("未対応のサービス:", song.service);
@@ -286,7 +379,8 @@ function playYouTube(videoId) {
 }
 
 // ニコニコ動画再生（公式scriptを隔離iframe内で実行してno-referrerにする）
-function playNicoNico(videoId) {
+function playNicoNico(videoId, playToken) {
+    clearNicoClickTimer();
     const container = document.getElementById("nico-container");
 
     // 古いプレイヤーを破棄
@@ -327,7 +421,11 @@ function playNicoNico(videoId) {
 
     // 親ページ側で外側のフレームのサイズを計測し、クリックする
     sandboxFrame.addEventListener("load", () => {
-        setTimeout(() => {
+        if (playToken !== currentPlayToken) return;
+        clearNicoClickTimer();
+        nicoClickTimerId = setTimeout(() => {
+            nicoClickTimerId = null;
+            if (playToken !== currentPlayToken) return;
             sandboxFrame.focus();
             if (window.pywebview && window.pywebview.api) {
                 const dpr = window.devicePixelRatio || 1;
@@ -347,8 +445,25 @@ function playNicoNico(videoId) {
 
 
 // 次の曲
-function nextSong() {
-    currentIndex++;
+async function nextSong() {
+    if (isAdvancing) return;
+
+    const gen = playlistGeneration;
+    const targetIndex = currentIndex + 1;
+
+    if (targetIndex > finalCheckIndex && !isAllChecked) {
+        isAdvancing = true;
+        nextButton.disabled = true;
+        try {
+            await ensureTrackChecked(targetIndex, gen);
+        } finally {
+            isAdvancing = false;
+            nextButton.disabled = false;
+        }
+        if (gen !== playlistGeneration) return;
+    }
+
+    currentIndex = targetIndex;
     playCurrentSong();
 }
 

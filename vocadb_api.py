@@ -20,33 +20,102 @@ HEADERS = {
     "User-Agent": "VocaDBRandomPlay/1.0 (https://github.com/tumugi39/VocaDBRandomPlay)"
 }
 
+def _normalize_date(value: datetime.datetime | datetime.date | str | None) -> datetime.datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime.datetime):
+        return value
+    if isinstance(value, datetime.date):
+        return datetime.datetime(value.year, value.month, value.day)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.datetime.fromisoformat(text)
+        except ValueError as e:
+            raise ValueError(f"日付形式が不正です: {value!r}") from e
+    raise TypeError(f"日付の型が不正です: {type(value).__name__}")
+
+
+def _normalize_views_dict(views: dict[str, int | str | None] | None) -> dict[str, int | None]:
+    if views is None:
+        source: dict[str, int | str | None] = {}
+    elif isinstance(views, dict):
+        source = views
+    else:
+        raise TypeError(f"再生数フィルタの型が不正です: {type(views).__name__}")
+
+    result: dict[str, int | None] = {}
+    for key in ("Youtube", "NicoNicoDouga"):
+        val = source.get(key)
+        if val is None or val == "":
+            result[key] = None
+        else:
+            result[key] = int(val)
+    return result
+
+
+def _normalize_int_list(values: list[int | str] | None) -> list[int] | None:
+    if values is None:
+        return None
+    if not isinstance(values, list):
+        raise TypeError(f"整数リストの型が不正です: {type(values).__name__}")
+    normalized = [int(v) for v in values if v is not None and v != ""]
+    return normalized if normalized else None
+
+
+def _normalize_optional_int(value: int | str | None) -> int | None:
+    if value is None or value == "":
+        return None
+    return int(value)
+
+
 class VocaDBSearchParams:
+    ALLOWED_KEYS = frozenset({
+        "songTypes",
+        "artistId",
+        "afterDate",
+        "beforeDate",
+        "min_views",
+        "max_views",
+        "excludedTagIds",
+        "releaseEventId",
+    })
+
     def __init__(
         self,
         songTypes: list[str] | None = None,
         artistId: list[int] | None = None,
-        afterDate: datetime.datetime | None = None,
-        beforeDate: datetime.datetime | None = None,
-        min_views: dict[str, int] | None = None,
-        max_views: dict[str, int] | None = None,
+        afterDate: datetime.datetime | datetime.date | str | None = None,
+        beforeDate: datetime.datetime | datetime.date | str | None = None,
+        min_views: dict[str, int | None] | None = None,
+        max_views: dict[str, int | None] | None = None,
         excludedTagIds: list[int] | None = None,
         releaseEventId: int | None = None,
     ):
-        self.songTypes = songTypes
-        self.artistId = artistId
-        self.afterDate = afterDate
-        self.beforeDate = beforeDate
-        self.min_views = min_views if min_views is not None else {
-            "Youtube": None,
-            "NicoNicoDouga": None
-        }
+        self.songTypes = list(songTypes) if songTypes else None
+        self.artistId = _normalize_int_list(artistId)
+        self.afterDate = _normalize_date(afterDate)
+        self.beforeDate = _normalize_date(beforeDate)
+        self.min_views = _normalize_views_dict(min_views)
+        self.max_views = _normalize_views_dict(max_views)
+        self.excludedTagIds = _normalize_int_list(excludedTagIds)
+        self.releaseEventId = _normalize_optional_int(releaseEventId)
 
-        self.max_views = max_views if max_views is not None else {
-            "Youtube": None,
-            "NicoNicoDouga": None
-        }
-        self.excludedTagIds = excludedTagIds
-        self.releaseEventId = releaseEventId
+    @classmethod
+    def from_dict(cls, params: dict | None) -> "VocaDBSearchParams":
+        if params is None:
+            return cls()
+        if not isinstance(params, dict):
+            raise TypeError(f"検索パラメータは dict で指定してください: {type(params).__name__}")
+
+        unknown_keys = set(params.keys()) - cls.ALLOWED_KEYS
+        if unknown_keys:
+            print(f"[警告] 未対応の検索パラメータを無視しました: {sorted(unknown_keys)}")
+
+        filtered = {k: v for k, v in params.items() if k in cls.ALLOWED_KEYS}
+        return cls(**filtered)
 
 def select_non_overlapping_numbers(
     min_val, max_val, count=10, gap=50, inclusive=False
@@ -61,11 +130,18 @@ def select_non_overlapping_numbers(
             gap: かぶらないようにする幅（デフォルト50）
             inclusive: Trueなら「以上・以下（差が51以上）」、Falseなら「以上・未満（差が50以上）」
         """
-    # 「数字〜数字+50」の端点（例: 100と150）の重複を許すかどうかで必要な間隔が変わる
-    required_step = gap + 1 if inclusive else gap
+    if count <= 0:
+        return []
+    if gap < 0:
+        raise ValueError("gapは0以上を指定してください。")
 
-    # 10個選ぶために必要な最小限の幅（9箇所の隙間 × 間隔）
-    total_gap = required_step * (count - 1)
+    # random.sampleで重複なしに選ぶ時点で隣接要素の差は最低1あるため、
+    # 必要な最小差(min_diff)から1を引いた分だけを足し戻す
+    min_diff = gap + 1 if inclusive else max(1, gap)
+    extra_step = min_diff - 1
+
+    # count個選ぶために必要な追加間隔の合計
+    total_gap = extra_step * (count - 1)
 
     # 余裕分の範囲を計算
     adjusted_max = max_val - total_gap
@@ -74,11 +150,11 @@ def select_non_overlapping_numbers(
     if adjusted_max - min_val + 1 < count:
         raise ValueError("指定された範囲が狭すぎて、条件を満たす数字を選べません。")
 
-    # 1. 縮小した範囲から重複なしでランダムに10個選び、昇順に並べる
+    # 1. 縮小した範囲から重複なしでランダムにcount個選び、昇順に並べる
     base_numbers = sorted(random.sample(range(min_val, adjusted_max + 1), count))
 
-    # 2. 順番に間隔（50 または 51）を足し戻す
-    result = [num + i * required_step for i, num in enumerate(base_numbers)]
+    # 2. 順番に追加間隔を足し戻す
+    result = [num + i * extra_step for i, num in enumerate(base_numbers)]
 
     # 必要であればシャッフルする
     # random.shuffle(result)
@@ -110,15 +186,14 @@ def vocadb_search(
     if search_params is None:
         search_params = VocaDBSearchParams()
 
-    if search_params.songTypes is None:
-        search_params.songTypes = ["Original", "Remaster", "Remix"]
+    song_types = search_params.songTypes if search_params.songTypes else ["Original", "Remaster", "Remix"]
 
     onceFetchCount = 5 if test else 50 # 1回の検索で取得する件数（最大は100件、デバッグ用は5件、通常は50件）
     loopCount = 10 # 取得回数
 
     # 2. 検索パラメータの設定
     params = {
-        "songTypes": ",".join(search_params.songTypes),  # 曲タイプ（オリジナル、リミックス、リマスター）
+        "songTypes": ",".join(song_types),  # 曲タイプ（オリジナル、リミックス、リマスター）
         "childVoicebanks": True,  # 派生音源（Append, V4Xなど）も含める
         "onlyWithPvs": True, # PVがある曲のみ取得
         "sort": "TagUsageCount", # 割とランダムなソート順になる「タグ使用回数」順にソート
@@ -173,6 +248,8 @@ def vocadb_search(
             if offset_flag:
                 # 今回の取得位置
                 offset = offset_count * onceFetchCount
+                if offset >= total_count:
+                    break
             else:
                 offset = offsets[offset_count]
 
@@ -216,18 +293,21 @@ def filter_youtube_ids(
         dict: 条件を満たすYouTube動画IDのリストとエラー情報。
     """
 
-    if not video_ids:
-        return {"data": [], "error": "No video IDs provided."}
-    
-    request_video_ids = [video_ids[i : i + 50] for i in range(0, len(video_ids), 50)] # YouTube Data APIの制限により、1回のリクエストで最大50件まで
-
-    api_key = os.getenv("YOUTUBE_API_KEY")
-    youtube = build("youtube", "v3", developerKey=api_key)
-    
     filtered_ids = {"data": [], "not_embedded": [], "error": None}
 
+    if not video_ids:
+        return filtered_ids
+
+    unique_video_ids = list(dict.fromkeys(video_ids))
+    request_video_ids = [unique_video_ids[i : i + 50] for i in range(0, len(unique_video_ids), 50)] # YouTube Data APIの制限により、1回のリクエストで最大50件まで
+
+    api_key = os.getenv("YOUTUBE_API_KEY")
+    if not api_key:
+        filtered_ids["error"] = "YOUTUBE_API_KEY が設定されていません。"
+        return filtered_ids
 
     try:
+        youtube = build("youtube", "v3", developerKey=api_key)
         for ids in request_video_ids:
             request = youtube.videos().list(
                 part="statistics,status",
@@ -281,10 +361,13 @@ def filter_niconico_ids(
     global HEADERS
     URL = "https://snapshot.search.nicovideo.jp/api/v2/snapshot/video/contents/search"
 
+    filtered_ids = {"data": [], "error": None}
+
     if not video_ids:
-        return {"data": [], "error": "No video IDs provided."}  
-    
-    request_video_ids = [video_ids[i : i + 100] for i in range(0, len(video_ids), 100)] # ニコニコ動画のAPI制限により、1回のリクエストで最大100件まで
+        return filtered_ids
+
+    unique_video_ids = list(dict.fromkeys(video_ids))
+    request_video_ids = [unique_video_ids[i : i + 100] for i in range(0, len(unique_video_ids), 100)] # ニコニコ動画のAPI制限により、1回のリクエストで最大100件まで
 
     params_base = {
         "q": "",
@@ -299,16 +382,14 @@ def filter_niconico_ids(
     if max_views is not None:
         params_base["filters[viewCounter][lte]"] = max_views
 
-    filtered_ids = {"data": [], "error": None}
-
     try:
-        for video_ids in request_video_ids:
+        for chunk_ids in request_video_ids:
             params = params_base.copy()
 
-            params["_limit"] = len(video_ids)  # 取得件数を指定
+            params["_limit"] = len(chunk_ids)  # 取得件数を指定
         
             # 動画IDを filters[contentId][0], [1]... の形式で追加
-            for idx, vid in enumerate(video_ids):
+            for idx, vid in enumerate(chunk_ids):
                 params[f"filters[contentId][{idx}]"] = vid
 
             response = requests.get(URL, params=params, headers=HEADERS, timeout=10)
@@ -407,19 +488,39 @@ def create_music_playlist(
     }
 
     # YouTube動画IDのフィルタリング
-    filtered_youtube_ids = filter_youtube_ids(pv_ids["Youtube"], search_params.min_views["Youtube"], search_params.max_views["Youtube"])
+    filtered_youtube_ids = filter_youtube_ids(
+        pv_ids["Youtube"],
+        search_params.min_views.get("Youtube"),
+        search_params.max_views.get("Youtube"),
+    )
 
     # ニコニコ動画IDのフィルタリング
-    filtered_niconico_ids = filter_niconico_ids(pv_ids["NicoNicoDouga"], search_params.min_views["NicoNicoDouga"], search_params.max_views["NicoNicoDouga"])
+    filtered_niconico_ids = filter_niconico_ids(
+        pv_ids["NicoNicoDouga"],
+        search_params.min_views.get("NicoNicoDouga"),
+        search_params.max_views.get("NicoNicoDouga"),
+    )
 
-    playlist = {"data":[], "error": None}
+    youtube_playable_set = set(filtered_youtube_ids.get("data", []))
+    youtube_not_embedded_set = set(filtered_youtube_ids.get("not_embedded", []))
+    niconico_playable_set = set(filtered_niconico_ids.get("data", []))
+
+    api_errors = [
+        err for err in (
+            filtered_youtube_ids.get("error"),
+            filtered_niconico_ids.get("error"),
+        )
+        if err
+    ]
+
+    playlist = {"data": [], "error": None, "warnings": []}
 
     for song in vocadb_data.get("data", []):
         pvs = song.get("pvs", [])
-        youtube_pv = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in filtered_youtube_ids["data"]), None)
-        niconico_pv = next((pv for pv in pvs if pv.get("service") == "NicoNicoDouga" and pv.get("pvId") in filtered_niconico_ids["data"]), None)
+        youtube_pv = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in youtube_playable_set), None)
+        niconico_pv = next((pv for pv in pvs if pv.get("service") == "NicoNicoDouga" and pv.get("pvId") in niconico_playable_set), None)
 
-        not_embedded_youtube = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in filtered_youtube_ids["not_embedded"]), None)
+        not_embedded_youtube = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in youtube_not_embedded_set), None)
 
         if youtube_pv is not None:
             append_data = {
@@ -446,6 +547,13 @@ def create_music_playlist(
             
             playlist["data"].append(append_data)
 
+    if api_errors:
+        for err in api_errors:
+            print(f"[警告] APIフィルタリング中にエラーが発生しました: {err}")
+        playlist["warnings"] = api_errors
+        if not playlist["data"]:
+            playlist["error"] = " / ".join(api_errors)
+
     random.shuffle(playlist["data"])  # プレイリストをランダムに並び替える
 
     return playlist
@@ -453,10 +561,10 @@ def create_music_playlist(
 if __name__ == "__main__":
     # デバッグ用のテスト(50件取得)
 
-    # コマンドライン引数で "full_test" が指定されていれば、50件ではなく500件のみ取得する
+    # コマンドライン引数で "full_test" が指定されていれば、50件ではなく500件取得する
     # "embed_test" が指定されていれば、ニコニコ動画の埋め込みプレイヤーでの再生可否関数をテストする
+    is_test_mode = True
     if len(sys.argv) > 1:
-        isTest500Size = sys.argv[1] == "full_test"
         if sys.argv[1] == "embed_test":
             video_ids = ["sm47104468", "sm28636906", "sm40000000"] # テスト用(視聴可能、視聴不可、非公開)
 
@@ -469,11 +577,11 @@ if __name__ == "__main__":
                     time.sleep(0.75) # 0.75秒待機
                 else:
                     sys.exit(0)
-    else:
-        isTest500Size = True
+        elif sys.argv[1] == "full_test":
+            is_test_mode = False
 
     search_params = VocaDBSearchParams()
-    playlist = create_music_playlist(search_params, test=isTest500Size)
+    playlist = create_music_playlist(search_params, test=is_test_mode)
     if playlist["error"]:
         print(f"Error: {playlist['error']}")
     else:
