@@ -486,6 +486,50 @@ button:disabled {
   gap: 8px;
 }
 
+.song-views {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.song-views-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.view-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.view-chip.youtube .view-chip-label {
+  color: #ff857e;
+  font-weight: 600;
+}
+
+.view-chip.niconico .view-chip-label {
+  color: #7dd3fc;
+  font-weight: 600;
+}
+
+.view-chip-value {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.views-note {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
 /* Right Column: Playlist Panel */
 .playlist-panel {
   display: flex;

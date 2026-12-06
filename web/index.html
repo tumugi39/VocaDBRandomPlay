@@ -96,10 +96,25 @@
             </div>
             <span id="song-service-badge" class="service-badge" hidden></span>
           </div>
+          <div id="song-views" class="song-views" hidden>
+            <div class="song-views-list">
+              <span id="youtube-views-item" class="view-chip youtube" hidden>
+                <span class="view-chip-label">YouTube</span>
+                <span id="youtube-views-count" class="view-chip-value"></span>
+              </span>
+              <span id="niconico-views-item" class="view-chip niconico" hidden>
+                <span class="view-chip-label">ニコニコ動画</span>
+                <span id="niconico-views-count" class="view-chip-value"></span>
+              </span>
+            </div>
+            <p id="niconico-views-note" class="views-note" hidden>※ニコニコ動画の再生数は毎日 AM 5:00 時点の情報です</p>
+          </div>
           <div id="site-links" class="site-links">
             <button id="open-youtube-button" class="btn btn-secondary btn-sm" type="button" hidden>YouTubeで開く</button>
             <button id="open-nico-button" class="btn btn-secondary btn-sm" type="button" hidden>ニコニコ動画で開く</button>
+            <button id="open-vocadb-button" class="btn btn-secondary btn-sm" type="button" hidden>VocaDBで開く</button>
           </div>
+          <p id="vocadb-report-note" class="views-note" hidden>※楽曲タイプや登録動画に誤りがある場合（演奏動画・カバー等の誤登録など）は、「VocaDBで開く」から VocaDB 側へ修正・報告してください。</p>
         </div>
       </section>
     </main>

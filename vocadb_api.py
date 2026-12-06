@@ -1,5 +1,6 @@
 import os
 import time
+import json
 import requests
 import datetime
 import random
@@ -318,22 +319,22 @@ def filter_youtube_ids(
 
             for item in response.get("items", []):
                 status = item.get("status", {})
-                if not status.get("embeddable", False):   # 埋め込み不可を除外
-                    filtered_ids["not_embedded"].append(item["id"])
-                    continue
-
                 view_count_str = item.get("statistics", {}).get("viewCount")
-                if view_count_str is None:
+                views = int(view_count_str) if view_count_str is not None else None
+
+                if not status.get("embeddable", False):   # 埋め込み不可を除外
+                    filtered_ids["not_embedded"].append({"id": item["id"], "views": views})
                     continue
 
-                views = int(view_count_str)
+                if views is None:
+                    continue
 
                 if min_views is not None and views < min_views:
                     continue
                 if max_views is not None and views > max_views:
                     continue
 
-                filtered_ids["data"].append(item["id"])
+                filtered_ids["data"].append({"id": item["id"], "views": views})
     except HttpError as e:
         filtered_ids["error"] = (
             f"YouTube API request failed: {e}"
@@ -371,7 +372,7 @@ def filter_niconico_ids(
 
     params_base = {
         "q": "",
-        "fields": "contentId",  # 生存確認とID取得だけが目的なのでcontentIdのみ指定
+        "fields": "contentId,viewCounter",
         "_sort": "viewCounter",
         "_context": "VocaDBRandomPlay",
     }
@@ -396,13 +397,73 @@ def filter_niconico_ids(
 
             data = response.json().get("data", [])
 
-            filtered_ids["data"].extend([item["contentId"] for item in data])
+            filtered_ids["data"].extend([
+                {"id": item["contentId"], "views": int(item.get("viewCounter", 0))}
+                for item in data
+            ])
     except requests.exceptions.RequestException as e:
         filtered_ids["error"] = f"ニコニコ動画APIリクエストに失敗しました: {e}"
     except Exception as e:
         filtered_ids["error"] = f"ニコニコ動画APIリクエストに失敗しました: {e}"
 
     return filtered_ids
+
+def parse_nicovideo_embed_html(
+    html_body: str,
+    final_url: str,
+    http_status: int,
+    is_link: bool,
+) -> dict:
+    """embed.nicovideo.jp の HTML から再生可否とリアルタイム再生数 (viewCounter) を抽出する"""
+    props = None
+    views: int | None = None
+
+    if html_body:
+        match_props = re.search(r'data-props="([^"]+)"', html_body)
+        if match_props:
+            try:
+                parsed = json.loads(html.unescape(match_props.group(1)))
+                if isinstance(parsed, dict):
+                    props = parsed
+                    raw_views = props.get("viewCounter")
+                    if raw_views is not None and not isinstance(raw_views, bool):
+                        views = int(raw_views)
+            except (ValueError, TypeError):
+                pass
+
+    unescaped_html = html.unescape(html_body) if html_body else ""
+    if views is None and unescaped_html:
+        match_views = re.search(r'"viewCounter"\s*:\s*(\d+)', unescaped_html)
+        if match_views:
+            views = int(match_views.group(1))
+
+    # 1. リダイレクト後のURLパラメータ（?code=...）から取得を試みる
+    error_code = parse_qs(urlparse(final_url).query).get("code", [None])[0]
+
+    # 2. URLにない場合、data-props または HTML内のJSONから抜き出す
+    if not error_code and isinstance(props, dict):
+        error_params = props.get("errorParams")
+        if isinstance(error_params, dict):
+            error_code = error_params.get("code")
+
+    if not error_code and unescaped_html:
+        match_code = re.search(r'"errorParams"\s*:\s*\{[^}]*"code"\s*:\s*"([^"]+)"', unescaped_html)
+        if match_code:
+            error_code = match_code.group(1)
+
+    # 3. 取得した error_code に応じて判定
+    match error_code:
+        case "externally_unwatchable":
+            return {"isPlayable": is_link, "reason": "外部プレイヤーで視聴できない動画です", "views": views}
+        case "possibly_deleted_video":
+            return {"isPlayable": False, "reason": "非公開・あるいは削除されている可能性があります", "views": None}
+        case None:
+            if http_status != 200:
+                return {"isPlayable": False, "reason": f"HTTPエラー ({http_status})", "views": None}
+            return {"isPlayable": True, "reason": None, "views": views}
+        case _:
+            return {"isPlayable": False, "reason": f"予期しないエラーコード: {error_code}", "views": None}
+
 
 def isPlayable_nicovideo_embed_html(video_id: str, is_link: bool, max_retries: int = 3) -> dict:
     clean_id = video_id.strip()
@@ -438,35 +499,41 @@ def isPlayable_nicovideo_embed_html(video_id: str, is_link: bool, max_retries: i
             if attempt < max_retries - 1:
                 time.sleep(5)
                 continue
-            return {"isPlayable": False, "reason": f"通信エラー: {e.reason}"}
+            return {"isPlayable": False, "reason": f"通信エラー: {e.reason}", "views": None}
 
         except Exception as e:
-            return {"isPlayable": False, "reason": f"予期しない通信エラー: {e}"}
+            return {"isPlayable": False, "reason": f"予期しない通信エラー: {e}", "views": None}
     else:
-        return {"isPlayable": False, "reason": "リトライ上限に達しました"}
+        return {"isPlayable": False, "reason": "リトライ上限に達しました", "views": None}
 
-    # 1. リダイレクト後のURLパラメータ（?code=...）から取得を試みる
-    error_code = parse_qs(urlparse(final_url).query).get("code", [None])[0]
+    return parse_nicovideo_embed_html(html_body, final_url, http_status, is_link)
 
-    # 2. URLにない場合、HTML内のJSONから抜き出す（&quot; 等を復元してから検索）
-    if not error_code and html_body:
-        unescaped_html = html.unescape(html_body)
-        match_code = re.search(r'"errorParams"\s*:\s*\{[^}]*"code"\s*:\s*"([^"]+)"', unescaped_html)
-        if match_code:
-            error_code = match_code.group(1)
 
-    # 3. 取得した error_code に応じて判定
-    match error_code:
-        case "externally_unwatchable":
-            return {"isPlayable": is_link, "reason": "外部プレイヤーで視聴できない動画です"}
-        case "possibly_deleted_video":
-            return {"isPlayable": False, "reason": "非公開・あるいは削除されている可能性があります"}
-        case None:
-            if http_status != 200:
-                return {"isPlayable": False, "reason": f"HTTPエラー ({http_status})"}
-            return {"isPlayable": True, "reason": None}
-        case _:
-            return {"isPlayable": False, "reason": f"予期しないエラーコード: {error_code}"}
+def _get_niconico_snapshot_cutoff_utc(now_utc: datetime.datetime | None = None) -> datetime.datetime:
+    """スナップショット検索API v2（毎日JST 5:00更新）に未反映となり得る直近投稿のカットオフ時刻（UTC）を返す"""
+    jst = datetime.timezone(datetime.timedelta(hours=9))
+    now_jst = (now_utc or datetime.datetime.now(datetime.timezone.utc)).astimezone(jst)
+    latest_snapshot_jst = now_jst.replace(hour=5, minute=0, second=0, microsecond=0)
+    if now_jst < latest_snapshot_jst:
+        latest_snapshot_jst -= datetime.timedelta(days=1)
+    # タイムゾーン差・反映遅延への安全マージンとして24時間前までを対象にする
+    cutoff_jst = latest_snapshot_jst - datetime.timedelta(hours=24)
+    return cutoff_jst.astimezone(datetime.timezone.utc)
+
+
+def _is_recent_niconico_pv(pv: dict, song: dict, cutoff_utc: datetime.datetime) -> bool:
+    date_str = pv.get("publishDate") or song.get("publishDate")
+    if not date_str or not isinstance(date_str, str):
+        return False
+    try:
+        published = datetime.datetime.fromisoformat(date_str.strip())
+    except ValueError:
+        return False
+    if published.tzinfo is None:
+        published = published.replace(tzinfo=datetime.timezone.utc)
+    else:
+        published = published.astimezone(datetime.timezone.utc)
+    return published >= cutoff_utc
 
 
 def create_music_playlist(
@@ -501,9 +568,18 @@ def create_music_playlist(
         search_params.max_views.get("NicoNicoDouga"),
     )
 
-    youtube_playable_set = set(filtered_youtube_ids.get("data", []))
-    youtube_not_embedded_set = set(filtered_youtube_ids.get("not_embedded", []))
-    niconico_playable_set = set(filtered_niconico_ids.get("data", []))
+    youtube_playable_views = {
+        item["id"]: item.get("views")
+        for item in filtered_youtube_ids.get("data", [])
+    }
+    youtube_not_embedded_views = {
+        item["id"]: item.get("views")
+        for item in filtered_youtube_ids.get("not_embedded", [])
+    }
+    niconico_playable_views = {
+        item["id"]: item.get("views")
+        for item in filtered_niconico_ids.get("data", [])
+    }
 
     api_errors = [
         err for err in (
@@ -513,38 +589,90 @@ def create_music_playlist(
         if err
     ]
 
+    snapshot_cutoff_utc = _get_niconico_snapshot_cutoff_utc()
+    has_nico_view_filter = (
+        search_params.min_views.get("NicoNicoDouga") is not None
+        or search_params.max_views.get("NicoNicoDouga") is not None
+    )
+
     playlist = {"data": [], "error": None, "warnings": []}
 
     for song in vocadb_data.get("data", []):
         pvs = song.get("pvs", [])
-        youtube_pv = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in youtube_playable_set), None)
-        niconico_pv = next((pv for pv in pvs if pv.get("service") == "NicoNicoDouga" and pv.get("pvId") in niconico_playable_set), None)
+        youtube_pv = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in youtube_playable_views), None)
+        niconico_pv = next((pv for pv in pvs if pv.get("service") == "NicoNicoDouga" and pv.get("pvId") in niconico_playable_views), None)
 
-        not_embedded_youtube = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in youtube_not_embedded_set), None)
+        not_embedded_youtube = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in youtube_not_embedded_views), None)
+
+        recent_niconico_pv = None
+        if niconico_pv is None:
+            recent_niconico_pv = next(
+                (
+                    pv for pv in pvs
+                    if pv.get("service") == "NicoNicoDouga"
+                    and pv.get("disabled") == False
+                    and pv.get("pvType") == "Original"
+                    and pv.get("pvId")
+                    and _is_recent_niconico_pv(pv, song, snapshot_cutoff_utc)
+                ),
+                None,
+            )
 
         if youtube_pv is not None:
             append_data = {
+                "songId": song.get("id"),
                 "musicName": song.get("name", "（不明のタイトル）"),
                 "artistName": song.get("artistString", "（不明のアーティスト）"),
                 "service": "Youtube",
                 "youtube_videoId": youtube_pv["pvId"],
-                "niconico_videoId": None
+                "youtube_views": youtube_playable_views[youtube_pv["pvId"]],
+                "niconico_videoId": None,
+                "niconico_views": None,
+                "niconico_views_is_realtime": False,
+                "niconico_needs_view_filter": False,
             }
             if niconico_pv is not None:
                 append_data["niconico_videoId"] = niconico_pv["pvId"]
+                append_data["niconico_views"] = niconico_playable_views[niconico_pv["pvId"]]
+            elif recent_niconico_pv is not None:
+                append_data["niconico_videoId"] = recent_niconico_pv["pvId"]
             
             playlist["data"].append(append_data)
         elif niconico_pv is not None:
             append_data = {
+                "songId": song.get("id"),
                 "musicName": song.get("name", "（不明のタイトル）"),
                 "artistName": song.get("artistString", "（不明のアーティスト）"),
                 "service": "NicoNicoDouga",
                 "youtube_videoId": None,
-                "niconico_videoId": niconico_pv["pvId"]
+                "youtube_views": None,
+                "niconico_videoId": niconico_pv["pvId"],
+                "niconico_views": niconico_playable_views[niconico_pv["pvId"]],
+                "niconico_views_is_realtime": False,
+                "niconico_needs_view_filter": False,
             }
             if not_embedded_youtube is not None:
                 append_data["youtube_videoId"] = not_embedded_youtube["pvId"]
+                append_data["youtube_views"] = youtube_not_embedded_views[not_embedded_youtube["pvId"]]
             
+            playlist["data"].append(append_data)
+        elif recent_niconico_pv is not None:
+            append_data = {
+                "songId": song.get("id"),
+                "musicName": song.get("name", "（不明のタイトル）"),
+                "artistName": song.get("artistString", "（不明のアーティスト）"),
+                "service": "NicoNicoDouga",
+                "youtube_videoId": None,
+                "youtube_views": None,
+                "niconico_videoId": recent_niconico_pv["pvId"],
+                "niconico_views": None,
+                "niconico_views_is_realtime": False,
+                "niconico_needs_view_filter": has_nico_view_filter,
+            }
+            if not_embedded_youtube is not None:
+                append_data["youtube_videoId"] = not_embedded_youtube["pvId"]
+                append_data["youtube_views"] = youtube_not_embedded_views[not_embedded_youtube["pvId"]]
+
             playlist["data"].append(append_data)
 
     if api_errors:

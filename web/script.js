@@ -134,8 +134,16 @@ const playerShield = document.getElementById("player-interaction-shield");
 const songTitleElement = document.getElementById("song-title");
 const songArtistElement = document.getElementById("song-artist");
 const songServiceBadge = document.getElementById("song-service-badge");
+const songViewsContainer = document.getElementById("song-views");
+const youtubeViewsItem = document.getElementById("youtube-views-item");
+const youtubeViewsCount = document.getElementById("youtube-views-count");
+const niconicoViewsItem = document.getElementById("niconico-views-item");
+const niconicoViewsCount = document.getElementById("niconico-views-count");
+const niconicoViewsNote = document.getElementById("niconico-views-note");
 const openYoutubeButton = document.getElementById("open-youtube-button");
 const openNicoButton = document.getElementById("open-nico-button");
+const openVocadbButton = document.getElementById("open-vocadb-button");
+const vocadbReportNote = document.getElementById("vocadb-report-note");
 
 const playlistStatusElement = document.getElementById("playlist-status");
 const playlistEmptyElement = document.getElementById("playlist-empty");
@@ -226,6 +234,36 @@ function updatePlayPauseButtonVisual() {
         playPauseButton.title = "一時停止";
         playPauseButton.setAttribute("aria-label", "一時停止");
     }
+}
+
+function formatViewCount(views) {
+    const num = Number(views);
+    if (!Number.isFinite(num) || num < 0) return "";
+    return `${Math.floor(num).toLocaleString("ja-JP")} 回`;
+}
+
+function renderSongViews(song) {
+    if (!songViewsContainer) return;
+
+    const hasYtViews = Boolean(song && song.youtube_views != null && Number.isFinite(Number(song.youtube_views)));
+    const hasNicoViews = Boolean(song && song.niconico_views != null && Number.isFinite(Number(song.niconico_views)));
+
+    if (youtubeViewsItem) youtubeViewsItem.hidden = !hasYtViews;
+    if (youtubeViewsCount) {
+        youtubeViewsCount.textContent = hasYtViews ? formatViewCount(song.youtube_views) : "";
+    }
+
+    if (niconicoViewsItem) niconicoViewsItem.hidden = !hasNicoViews;
+    if (niconicoViewsCount) {
+        niconicoViewsCount.textContent = hasNicoViews ? formatViewCount(song.niconico_views) : "";
+    }
+
+    if (niconicoViewsNote) {
+        const isRealtime = Boolean(song && song.niconico_views_is_realtime);
+        niconicoViewsNote.hidden = !(hasNicoViews && !isRealtime);
+    }
+
+    songViewsContainer.hidden = !(hasYtViews || hasNicoViews);
 }
 
 function renderFilterSummary() {
@@ -523,6 +561,8 @@ function clearPlaylist() {
 
     updateSeekbarVisual(0, 0);
     updatePlayPauseButtonVisual();
+    renderSongViews(null);
+    if (vocadbReportNote) vocadbReportNote.hidden = true;
     setStatusMessage(null);
 
     if (playerPanel) playerPanel.hidden = true;
@@ -570,7 +610,21 @@ async function verifyNextTrack(gen) {
             lastNicoCheckTime = Date.now();
             if (gen !== playlistGeneration) return false;
 
-            const isPlayable = Boolean(res && res.isPlayable);
+            let isPlayable = Boolean(res && res.isPlayable);
+            if (res && res.views != null && Number.isFinite(Number(res.views))) {
+                track.niconico_views = Number(res.views);
+                track.niconico_views_is_realtime = true;
+            }
+            if (isPlayable && track.niconico_needs_view_filter) {
+                const minNico = currentFilterParams.min_views?.NicoNicoDouga;
+                const maxNico = currentFilterParams.max_views?.NicoNicoDouga;
+                if (track.niconico_views == null) {
+                    isPlayable = false;
+                } else {
+                    if (minNico != null && track.niconico_views < minNico) isPlayable = false;
+                    if (maxNico != null && track.niconico_views > maxNico) isPlayable = false;
+                }
+            }
             printDebug(`${index}番目の楽曲の確認結果: ${isPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
 
             if (!isPlayable) {
@@ -597,6 +651,11 @@ async function verifyNextTrack(gen) {
                 printDebug(`ニコニコ動画のリンク確認結果: ${isLinkPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
                 if (!isLinkPlayable) {
                     track.niconico_videoId = null;
+                    track.niconico_views = null;
+                    track.niconico_views_is_realtime = false;
+                } else if (res && res.views != null && Number.isFinite(Number(res.views))) {
+                    track.niconico_views = Number(res.views);
+                    track.niconico_views_is_realtime = true;
                 }
             }
             finalCheckIndex = index;
@@ -654,6 +713,13 @@ function openNicoNico() {
     }
 }
 
+function openVocaDB() {
+    const song = playlist[currentIndex];
+    if (song && song.songId != null) {
+        nativeApi.openUrl(`https://vocadb.net/S/${song.songId}`);
+    }
+}
+
 // --- 現在の曲を再生 ---
 function playCurrentSong() {
     clearNicoClickTimer();
@@ -670,6 +736,8 @@ function playCurrentSong() {
         isPaused = false;
         updatePlayPauseButtonVisual();
         updateSeekbarVisual(0, 0);
+        renderSongViews(null);
+        if (vocadbReportNote) vocadbReportNote.hidden = true;
         if (nextButton) nextButton.disabled = true;
         return;
     }
@@ -714,6 +782,9 @@ function playCurrentSong() {
 
     if (openYoutubeButton) openYoutubeButton.hidden = !song.youtube_videoId;
     if (openNicoButton) openNicoButton.hidden = !song.niconico_videoId;
+    if (openVocadbButton) openVocadbButton.hidden = song.songId == null;
+    if (vocadbReportNote) vocadbReportNote.hidden = song.songId == null;
+    renderSongViews(song);
 
     isPlaying = true;
     isPaused = false;
@@ -1011,6 +1082,9 @@ if (openYoutubeButton) {
 }
 if (openNicoButton) {
     openNicoButton.addEventListener("click", () => openNicoNico());
+}
+if (openVocadbButton) {
+    openVocadbButton.addEventListener("click", () => openVocaDB());
 }
 if (seekBar) {
     seekBar.addEventListener("input", (event) => {
