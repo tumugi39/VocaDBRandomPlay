@@ -459,6 +459,15 @@ button:disabled {
   word-break: break-word;
 }
 
+.song-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .service-badge {
   flex-shrink: 0;
   font-size: 11px;
@@ -478,6 +487,30 @@ button:disabled {
   background: rgba(56, 189, 248, 0.16);
   color: #7dd3fc;
   border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.service-badge.song-type {
+  background: rgba(148, 163, 184, 0.16);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+}
+
+.service-badge.song-type.type-original {
+  background: rgba(57, 197, 187, 0.16);
+  color: #5eead4;
+  border: 1px solid rgba(57, 197, 187, 0.38);
+}
+
+.service-badge.song-type.type-remix {
+  background: rgba(192, 132, 252, 0.16);
+  color: #d8b4fe;
+  border: 1px solid rgba(192, 132, 252, 0.38);
+}
+
+.service-badge.song-type.type-remaster {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.38);
 }
 
 .site-links {

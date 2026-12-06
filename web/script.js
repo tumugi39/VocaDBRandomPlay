@@ -133,6 +133,7 @@ const playerShield = document.getElementById("player-interaction-shield");
 
 const songTitleElement = document.getElementById("song-title");
 const songArtistElement = document.getElementById("song-artist");
+const songTypeBadge = document.getElementById("song-type-badge");
 const songServiceBadge = document.getElementById("song-service-badge");
 const songViewsContainer = document.getElementById("song-views");
 const youtubeViewsItem = document.getElementById("youtube-views-item");
@@ -234,6 +235,28 @@ function updatePlayPauseButtonVisual() {
         playPauseButton.title = "一時停止";
         playPauseButton.setAttribute("aria-label", "一時停止");
     }
+}
+
+const SONG_TYPE_LABELS = {
+    Original: "オリジナル",
+    Remix: "リミックス",
+    Remaster: "リマスター",
+};
+
+function renderSongTypeBadge(songType) {
+    if (!songTypeBadge) return;
+    if (!songType) {
+        songTypeBadge.textContent = "";
+        songTypeBadge.className = "service-badge song-type";
+        songTypeBadge.hidden = true;
+        return;
+    }
+    const label = SONG_TYPE_LABELS[songType] || String(songType);
+    const typeClass = `type-${String(songType).toLowerCase()}`;
+    songTypeBadge.textContent = label;
+    songTypeBadge.title = String(songType);
+    songTypeBadge.className = `service-badge song-type ${typeClass}`;
+    songTypeBadge.hidden = false;
 }
 
 function formatViewCount(views) {
@@ -561,6 +584,7 @@ function clearPlaylist() {
 
     updateSeekbarVisual(0, 0);
     updatePlayPauseButtonVisual();
+    renderSongTypeBadge(null);
     renderSongViews(null);
     if (vocadbReportNote) vocadbReportNote.hidden = true;
     setStatusMessage(null);
@@ -736,6 +760,7 @@ function playCurrentSong() {
         isPaused = false;
         updatePlayPauseButtonVisual();
         updateSeekbarVisual(0, 0);
+        renderSongTypeBadge(null);
         renderSongViews(null);
         if (vocadbReportNote) vocadbReportNote.hidden = true;
         if (nextButton) nextButton.disabled = true;
@@ -772,6 +797,7 @@ function playCurrentSong() {
 
     if (songTitleElement) songTitleElement.textContent = song.musicName;
     if (songArtistElement) songArtistElement.textContent = song.artistName;
+    renderSongTypeBadge(song.songType);
 
     if (songServiceBadge) {
         const isYt = song.service === "Youtube";

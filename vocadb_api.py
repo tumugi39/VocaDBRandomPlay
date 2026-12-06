@@ -621,6 +621,7 @@ def create_music_playlist(
         if youtube_pv is not None:
             append_data = {
                 "songId": song.get("id"),
+                "songType": song.get("songType"),
                 "musicName": song.get("name", "（不明のタイトル）"),
                 "artistName": song.get("artistString", "（不明のアーティスト）"),
                 "service": "Youtube",
@@ -641,6 +642,7 @@ def create_music_playlist(
         elif niconico_pv is not None:
             append_data = {
                 "songId": song.get("id"),
+                "songType": song.get("songType"),
                 "musicName": song.get("name", "（不明のタイトル）"),
                 "artistName": song.get("artistString", "（不明のアーティスト）"),
                 "service": "NicoNicoDouga",
@@ -659,6 +661,7 @@ def create_music_playlist(
         elif recent_niconico_pv is not None:
             append_data = {
                 "songId": song.get("id"),
+                "songType": song.get("songType"),
                 "musicName": song.get("name", "（不明のタイトル）"),
                 "artistName": song.get("artistString", "（不明のアーティスト）"),
                 "service": "NicoNicoDouga",
