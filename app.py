@@ -1,5 +1,6 @@
 import socket
 import threading
+import concurrent.futures
 import time
 import sys
 import os
@@ -99,6 +100,10 @@ class PlayerApi:
         x = float(view_x)
         y = float(view_y)
 
+        if not is_retry and self._watcher:
+            # 初回クリック直前に既存 PLAYING セッションをスナップショットし、終了検知を準備する
+            self._watcher.arm_nico_end_detection(reset=True)
+
         try:
             self._call_cdp("Input.dispatchMouseEvent", {
                 "type": "mouseMoved",
@@ -123,11 +128,12 @@ class PlayerApi:
             })
         except Exception as e:
             print(f"CDP クリック送信に失敗しました: {e}")
+            if not is_retry and self._watcher:
+                self._watcher.disarm_nico_end_detection()
             return {"ok": False, "already_playing": False, "reason": str(e)}
 
-        if self._watcher:
-            # クリック実行を通知し、再生開始後の終了検知を準備する
-            self._watcher.arm_nico_end_detection(reset=not is_retry)
+        if is_retry and self._watcher:
+            self._watcher.arm_nico_end_detection(reset=False)
 
         return {"ok": True, "already_playing": False, "reason": None}
 
@@ -171,116 +177,228 @@ class MediaSessionWatcher:
         self.loop = loop
         self.window = window
         self.manager = None
-        self.current_session = None
-        self.session_token = None
-        self.playback_token = None
+        self.sessions_token = None
+        self._bound_sessions: list[tuple[object, object]] = []
+        self._allowed_app_ids: set[str] = {
+            os.path.basename(sys.executable).lower(),
+            "msedgewebview2.exe",
+        }
 
-        # ニコニコ終了検知用の状態フラグ
+        # ニコニコ終了検知用の状態（self.loop 上でのみ読み書きする）
         self.nico_click_triggered = False
         self.nico_has_played = False
+        self._locked_session = None
+        self._preexisting_playing_sessions: list = []
 
-    def arm_nico_end_detection(self, reset: bool = True):
-        """trigger_nico_click() 実行時に呼ばれる"""
-        self.nico_click_triggered = True
-        if reset:
-            self.nico_has_played = False
-        if self.current_session:
-            try:
-                status = self.current_session.get_playback_info().playback_status
-                if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING:
-                    self.nico_has_played = True
-            except Exception:
-                pass
+    @staticmethod
+    def _same_session(a, b) -> bool:
+        try:
+            return bool(a == b)
+        except Exception:
+            return a is b
 
-    def has_nico_started(self) -> bool:
-        """クリック後にニコニコ動画が再生開始したかを返す"""
-        if self.nico_has_played:
+    def _is_own_session(self, session) -> bool:
+        aumid = (getattr(session, "source_app_user_model_id", None) or "").strip().lower()
+        if not aumid:
+            return False
+        if aumid in self._allowed_app_ids:
             return True
-        if self.nico_click_triggered and self.current_session:
-            try:
-                status = self.current_session.get_playback_info().playback_status
-                if status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING:
-                    self.nico_has_played = True
-                    return True
-            except Exception:
-                pass
+        if os.path.basename(aumid) in self._allowed_app_ids:
+            return True
+        if "msedgewebview2" in aumid:
+            return True
         return False
 
+    @staticmethod
+    def _get_playback_status(session):
+        try:
+            return session.get_playback_info().playback_status
+        except Exception:
+            return None
+
+    def _get_own_sessions_on_loop(self) -> list:
+        if self.manager is None:
+            return []
+        try:
+            sessions = list(self.manager.get_sessions())
+        except Exception:
+            return []
+        return [s for s in sessions if self._is_own_session(s)]
+
+    def _is_on_loop_thread(self) -> bool:
+        try:
+            return asyncio.get_running_loop() is self.loop
+        except RuntimeError:
+            return False
+
+    def _run_on_loop_sync(self, fn, *args, timeout: float = 1.0, default=None):
+        if self.loop is None or self.loop.is_closed():
+            return default
+        if self._is_on_loop_thread():
+            return fn(*args)
+
+        future: concurrent.futures.Future = concurrent.futures.Future()
+
+        def _runner():
+            if future.cancelled():
+                return
+            try:
+                future.set_result(fn(*args))
+            except Exception as e:
+                future.set_exception(e)
+
+        try:
+            self.loop.call_soon_threadsafe(_runner)
+            return future.result(timeout=timeout)
+        except Exception:
+            return default
+
+    # --- 外部スレッド（PlayerApi 等）から安全に呼べる公開メソッド ---
+
+    def arm_nico_end_detection(self, reset: bool = True):
+        """trigger_nico_click() から呼ばれる（スレッド安全）"""
+        self._run_on_loop_sync(self._arm_on_loop, reset)
+
     def disarm_nico_end_detection(self):
-        """playCurrentSong() 実行時に呼ばれ、切り替え中の誤検知を防ぐ"""
+        """playCurrentSong() 実行時などに呼ばれ、切り替え中の誤検知を防ぐ（スレッド安全）"""
+        if self.loop is None or self.loop.is_closed():
+            return
+        if self._is_on_loop_thread():
+            self._disarm_on_loop()
+        else:
+            self.loop.call_soon_threadsafe(self._disarm_on_loop)
+
+    def has_nico_started(self) -> bool:
+        """クリック後にニコニコ動画が再生開始したかを返す（スレッド安全）"""
+        return bool(self._run_on_loop_sync(self._has_started_on_loop, timeout=1.0, default=False))
+
+    # --- 以下、self.loop（watcher_thread）上でのみ実行される内部メソッド ---
+
+    def _arm_on_loop(self, reset: bool = True):
+        self._refresh_sessions_on_loop(check_events=False)
+        if reset:
+            self.nico_has_played = False
+            self._locked_session = None
+            self._preexisting_playing_sessions = [
+                s
+                for s, _ in self._bound_sessions
+                if self._get_playback_status(s) == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING
+            ]
+        self.nico_click_triggered = True
+        if not reset:
+            for s, _ in list(self._bound_sessions):
+                self._check_session_state_on_loop(s)
+
+    def _disarm_on_loop(self):
         self.nico_click_triggered = False
         self.nico_has_played = False
+        self._locked_session = None
+        self._preexisting_playing_sessions = []
+
+    def _has_started_on_loop(self) -> bool:
+        if self.nico_has_played:
+            return True
+        if not self.nico_click_triggered:
+            return False
+        if self.manager is not None:
+            self._refresh_sessions_on_loop(check_events=True)
+        else:
+            for s, _ in list(self._bound_sessions):
+                self._check_session_state_on_loop(s)
+        return self.nico_has_played
 
     async def start(self):
         self.manager = await GlobalSystemMediaTransportControlsSessionManager.request_async()
-        self.session_token = self.manager.add_current_session_changed(self.on_current_session_changed)
-        self.bind_session(self.manager.get_current_session())
+        self.sessions_token = self.manager.add_sessions_changed(self.on_sessions_changed)
+        self._refresh_sessions_on_loop(check_events=False)
 
     def stop(self):
-        if self.current_session and self.playback_token is not None:
+        self._unbind_all_sessions()
+        if self.manager and self.sessions_token is not None:
             try:
-                self.current_session.remove_playback_info_changed(self.playback_token)
+                self.manager.remove_sessions_changed(self.sessions_token)
             except Exception:
                 pass
-        if self.manager and self.session_token is not None:
+            self.sessions_token = None
+
+    def on_sessions_changed(self, manager, args):
+        if self.loop is not None and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self._refresh_sessions_on_loop, True)
+
+    def _unbind_all_sessions(self):
+        for session, token in self._bound_sessions:
+            if token is not None:
+                try:
+                    session.remove_playback_info_changed(token)
+                except Exception:
+                    pass
+        self._bound_sessions.clear()
+
+    def _refresh_sessions_on_loop(self, check_events: bool = True):
+        own_sessions = self._get_own_sessions_on_loop()
+        self._unbind_all_sessions()
+
+        for session in own_sessions:
+            token = None
             try:
-                self.manager.remove_current_session_changed(self.session_token)
+                token = session.add_playback_info_changed(self.on_playback_info_changed)
             except Exception:
                 pass
+            self._bound_sessions.append((session, token))
 
-    def on_current_session_changed(self, manager, args):
-        if not self.loop.is_closed():
-            self.loop.call_soon_threadsafe(self.bind_session, manager.get_current_session())
+        if not check_events or not self.nico_click_triggered:
+            return
 
-    def bind_session(self, session):
-        if self.current_session and self.playback_token is not None:
-            try:
-                self.current_session.remove_playback_info_changed(self.playback_token)
-            except Exception:
-                pass
-            self.playback_token = None
-
-        self.current_session = session
-
-        if session:
-            self.playback_token = session.add_playback_info_changed(self.on_playback_info_changed)
-            self.check_session_state(session)
-        else:
-            # セッションが None になった瞬間
-            if self.nico_click_triggered and self.nico_has_played:
-                # print("ニコニコ動画のセッションが None になりました -> nextSong() を実行")
-                self.disarm_nico_end_detection()
+        if self.nico_has_played and self._locked_session is not None:
+            matched = next(
+                (s for s in own_sessions if self._same_session(s, self._locked_session)),
+                None,
+            )
+            if matched is None:
+                # ロックオンしていたニコニコセッションが消滅した -> 次の曲へ
+                self._disarm_on_loop()
                 self._trigger_next_song()
+            else:
+                self._check_session_state_on_loop(matched)
+        elif not self.nico_has_played:
+            for session in own_sessions:
+                self._check_session_state_on_loop(session)
+                if self.nico_has_played:
+                    break
 
     def _trigger_next_song(self):
         # evaluate_js の戻り値待ちによるデッドロックを防ぐため別スレッドで実行
         threading.Thread(
-            target=lambda: self .window.evaluate_js("nextSong()"), daemon=True
+            target=lambda: self.window.evaluate_js("nextSong()"), daemon=True
         ).start()
 
     def on_playback_info_changed(self, session, args):
-        if not self.loop.is_closed():
-            self.loop.call_soon_threadsafe(self.check_session_state, session)
+        if self.loop is not None and not self.loop.is_closed():
+            self.loop.call_soon_threadsafe(self._check_session_state_on_loop, session)
 
-    def check_session_state(self, session):
-        playback = session.get_playback_info()
-        status = playback.playback_status
-
-        if not self.nico_click_triggered:
+    def _check_session_state_on_loop(self, session):
+        if not self.nico_click_triggered or not self._is_own_session(session):
             return
 
+        status = self._get_playback_status(session)
         status_text = STATUS_MAP.get(status)
-        # クリック後に再生開始(PLAYING)を確認したらフラグを立てる
-        if status_text == "再生中":
-            self.nico_has_played = True
 
-        # 再生開始後に CLOSED または STOPPED になった場合も終了とみなす
-        elif self.nico_has_played and status_text in (
-            "終了",
-            "停止",
-        ):
-            # print("ニコニコ動画が停止/終了しました -> nextSong() を実行")
-            self.disarm_nico_end_detection()
+        if not self.nico_has_played:
+            # クリック前から既に再生中だった別セッション（別WebView2アプリ等）を除外してロックオン
+            if status_text == "再生中" and not any(
+                self._same_session(session, pre) for pre in self._preexisting_playing_sessions
+            ):
+                self._locked_session = session
+                self.nico_has_played = True
+            return
+
+        # ロックオン済みの場合、対象セッション以外の変化は無視する
+        if self._locked_session is not None and not self._same_session(session, self._locked_session):
+            return
+
+        # 再生開始後に CLOSED または STOPPED になった場合は終了とみなす
+        if status_text in ("終了", "停止"):
+            self._disarm_on_loop()
             self._trigger_next_song()
 
 async def main_async(stop_event: threading.Event, api: PlayerApi, window: webview.Window):

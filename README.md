@@ -70,7 +70,7 @@ web
 
 - 非公開APIは使用しない。ただし、GETしたHTMLの分析は使用してもいいこととする。
 - 現在はWindows専用となっているが、今後macOSやLinuxで動かせるようにしたい
-  - というか最終的にWebサイトにしたい
+  - あとAndroidでも動かしたい
 - 最終的にPyInstallerでexeファイル化したい
 - ローカルファイルだとYouTube IFrame Player APIが読み込めないので、`http.server`を使ってHTMLを配信する。
 - ニコニコ動画の埋め込みは以下の仕様(200x200の場合)
