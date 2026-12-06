@@ -17,7 +17,7 @@ load_dotenv()
 
 HEADERS = {
     # VocaDB APIのルールに従い、識別可能なUser-Agentを指定する
-    "User-Agent": "VocaDBRandomPlay/1.0 (tumugi039@gmail.com)"
+    "User-Agent": "VocaDBRandomPlay/1.0 (https://github.com/tumugi39/VocaDBRandomPlay)"
 }
 
 class VocaDBSearchParams:
@@ -328,7 +328,7 @@ def isPlayable_nicovideo_embed_html(video_id: str, is_link: bool, max_retries: i
     url = f"https://embed.nicovideo.jp/watch/{clean_id}"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "VocaDBRandomPlay/1.0 (tumugi039@gmail.com)"}
+        headers={"User-Agent": "VocaDBRandomPlay/1.0 (https://github.com/tumugi39/VocaDBRandomPlay)"}
     )
 
     final_url = url
