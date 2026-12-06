@@ -43,8 +43,9 @@ class PlayerApi:
         if getattr(webview_ctrl, "IsDisposed", False):
             raise RuntimeError("WebView2 コントロールは既に破棄されています")
 
-        from System import Action, Func, Object, String
-        from System.Threading.Tasks import Task
+        import clr  # type: ignore[import-not-found]
+        from System import Action, Func, Object, String  # type: ignore[import-not-found]
+        from System.Threading.Tasks import Task  # type: ignore[import-not-found]
 
         params_json = json.dumps(params)
         semaphore = threading.Semaphore(0)
