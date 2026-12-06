@@ -2,6 +2,7 @@ import socket
 import threading
 import concurrent.futures
 import time
+import datetime
 import sys
 import os
 import json
@@ -140,6 +141,20 @@ class PlayerApi:
     def is_nico_playing(self) -> bool:
         return bool(self._watcher and self._watcher.has_nico_started())
 
+    def nico_play(self) -> bool:
+        return bool(self._watcher and self._watcher.play_nico())
+
+    def nico_pause(self) -> bool:
+        return bool(self._watcher and self._watcher.pause_nico())
+
+    def nico_seek(self, seconds: float) -> bool:
+        return bool(self._watcher and self._watcher.seek_nico(seconds))
+
+    def get_nico_playback_state(self) -> dict:
+        if not self._watcher:
+            return {"status": "idle", "currentTime": 0.0, "duration": 0.0, "canSeek": False}
+        return self._watcher.get_nico_playback_state()
+
     def on_play_current_song(self):
         # JS側の playCurrentSong() 開始時に呼び出して監視をリセットする
         if self._watcher:
@@ -271,6 +286,110 @@ class MediaSessionWatcher:
     def has_nico_started(self) -> bool:
         """クリック後にニコニコ動画が再生開始したかを返す（スレッド安全）"""
         return bool(self._run_on_loop_sync(self._has_started_on_loop, timeout=1.0, default=False))
+
+    def _run_coro_on_loop_sync(self, coro_factory, timeout: float = 2.0, default=False):
+        if self.loop is None or self.loop.is_closed():
+            return default
+        try:
+            future = asyncio.run_coroutine_threadsafe(coro_factory(), self.loop)
+            return future.result(timeout=timeout)
+        except Exception:
+            return default
+
+    def _get_active_nico_session_on_loop(self):
+        if self._locked_session is not None:
+            return self._locked_session
+        if self.nico_click_triggered and self.manager is not None:
+            self._refresh_sessions_on_loop(check_events=True)
+        return self._locked_session
+
+    def _compute_playback_state_on_loop(self) -> dict:
+        default_state = {"status": "idle", "currentTime": 0.0, "duration": 0.0, "canSeek": False}
+        session = self._get_active_nico_session_on_loop()
+        if session is None:
+            return default_state
+
+        try:
+            info = session.get_playback_info()
+            tl = session.get_timeline_properties()
+        except Exception:
+            return default_state
+
+        raw_status = getattr(info, "playback_status", None)
+        if raw_status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING:
+            status = "playing"
+        elif raw_status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PAUSED:
+            status = "paused"
+        elif raw_status in (
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.STOPPED,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.CLOSED,
+        ):
+            status = "stopped"
+        else:
+            status = "idle"
+
+        duration = 0.0
+        pos = 0.0
+        if tl is not None:
+            if getattr(tl, "end_time", None) is not None:
+                duration = max(0.0, float(tl.end_time.total_seconds()))
+            if getattr(tl, "position", None) is not None:
+                pos = max(0.0, float(tl.position.total_seconds()))
+            if status == "playing" and getattr(tl, "last_updated_time", None) is not None:
+                now_utc = datetime.datetime.now(datetime.timezone.utc)
+                last_upd = tl.last_updated_time
+                if last_upd.tzinfo is None:
+                    last_upd = last_upd.replace(tzinfo=datetime.timezone.utc)
+                elapsed = max(0.0, (now_utc - last_upd).total_seconds())
+                rate = getattr(info, "playback_rate", None)
+                rate_val = float(rate) if rate is not None else 1.0
+                pos = pos + elapsed * rate_val
+
+        if duration > 0.0:
+            pos = min(pos, duration)
+
+        controls = getattr(info, "controls", None)
+        can_seek = bool(getattr(controls, "is_playback_position_enabled", False)) if controls else False
+
+        return {
+            "status": status,
+            "currentTime": pos,
+            "duration": duration,
+            "canSeek": can_seek,
+        }
+
+    def get_nico_playback_state(self) -> dict:
+        default_state = {"status": "idle", "currentTime": 0.0, "duration": 0.0, "canSeek": False}
+        return self._run_on_loop_sync(self._compute_playback_state_on_loop, timeout=1.0, default=default_state)
+
+    def play_nico(self) -> bool:
+        async def _coro():
+            session = self._get_active_nico_session_on_loop()
+            if session is None:
+                return False
+            return bool(await session.try_play_async())
+
+        return bool(self._run_coro_on_loop_sync(_coro, timeout=2.0, default=False))
+
+    def pause_nico(self) -> bool:
+        async def _coro():
+            session = self._get_active_nico_session_on_loop()
+            if session is None:
+                return False
+            return bool(await session.try_pause_async())
+
+        return bool(self._run_coro_on_loop_sync(_coro, timeout=2.0, default=False))
+
+    def seek_nico(self, seconds: float) -> bool:
+        ticks = max(0, int(float(seconds) * 10_000_000))
+
+        async def _coro():
+            session = self._get_active_nico_session_on_loop()
+            if session is None:
+                return False
+            return bool(await session.try_change_playback_position_async(ticks))
+
+        return bool(self._run_coro_on_loop_sync(_coro, timeout=2.0, default=False))
 
     # --- 以下、self.loop（watcher_thread）上でのみ実行される内部メソッド ---
 
@@ -477,7 +596,14 @@ if __name__ == "__main__":
     # フルスクリーン再生を許可するため fullscreen=True を推奨
     api = PlayerApi()
     stop_event = threading.Event()
-    window = webview.create_window(WINDOW_TITLE, url, width=1000, height=700, js_api=api)
+    window = webview.create_window(
+        WINDOW_TITLE,
+        url,
+        width=1180,
+        height=740,
+        min_size=(840, 560),
+        js_api=api,
+    )
     api._window = window
 
     watcher_thread = threading.Thread(target=run_watcher_thread, args=(stop_event, api, window), daemon=True)

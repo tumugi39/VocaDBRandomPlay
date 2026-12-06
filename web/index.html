@@ -1,79 +1,127 @@
-
 <!DOCTYPE html>
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ボカロ曲ランダム再生</title>
-
-  <style>
-    body {
-      font-family: sans-serif;
-      background: #181818;
-      color: #fff;
-      padding: 20px;
-    }
-
-    .video-box {
-      margin-bottom: 30px;
-    }
-
-    iframe {
-      border: none;
-      border-radius: 8px;
-    }
-
-    #player-container {
-      width: 100%;
-    }
-
-    #youtube-player {
-      width: 100%;
-    }
-
-    #nico-container iframe {
-      max-width: 100%;
-    }
-
-    #song-info {
-      margin-top: 10px;
-    }
-
-    #song-title {
-      font-weight: bold;
-      font-size: 1.2em;
-    }
-
-    #song-artist {
-      font-size: 0.9em;
-    }
-  </style>
-
+  <link rel="stylesheet" href="./styles.css">
   <script src="./script.js" defer></script>
 </head>
 <body>
-  <div class="video-box">
-    <h3>ボカロ曲ランダム再生</h3>
+  <div class="app-layout">
+    <!-- 左カラム：動画＋コントロールバー／楽曲情報（未設定時は再生・絞り込みパネル） -->
+    <main class="main-panel">
+      <header class="app-header">
+        <h1 class="app-title">
+          <span class="app-title-dot" aria-hidden="true"></span>
+          ボカロ曲ランダム再生
+        </h1>
+      </header>
 
-    <button id="play-button">再生</button><button id="next-button" onclick="nextSong()" hidden>次へ</button>
+      <!-- プレイリスト未設定時 -->
+      <section id="idle-panel" class="idle-panel">
+        <div class="idle-hero">
+          <h2>ランダム連続再生</h2>
+          <p>VocaDB から楽曲を取得し、YouTube / ニコニコ動画で連続再生します。</p>
+        </div>
 
-    <div id="song-info" hidden>
-      <p id="song-title"></p>
-      <p id="song-artist"></p>
-      <br>
-      <div id="site-links">
-      <button id="open-youtube-button" onclick="openYouTube()" hidden>YouTubeで開く</button>
-      <button id="open-nico-button" onclick="openNicoNico()" hidden>ニコニコ動画で開く</button>
+        <div class="idle-actions">
+          <button id="play-button" class="btn btn-primary" type="button">▶ 再生</button>
+          <button id="filter-button" class="btn btn-secondary" type="button">絞り込み設定</button>
+        </div>
+
+        <div id="status-banner" class="status-banner" hidden>
+          <span id="status-text">プレイリストを取得しています...</span>
+        </div>
+
+        <div class="filter-summary-card">
+          <div class="filter-summary-title">現在の絞り込み条件</div>
+          <div id="filter-summary" class="filter-summary-grid"></div>
+        </div>
+      </section>
+
+      <!-- 再生中ビュー（上から：動画画面＋コントロールバー → 楽曲情報） -->
+      <section id="player-panel" class="player-panel" hidden>
+        <div class="player-card">
+          <div id="player-stage" class="player-stage">
+            <div id="youtube-container" class="player-slot" hidden>
+              <div id="youtube-player"></div>
+            </div>
+            <div id="nico-container" class="player-slot" hidden></div>
+            <!-- 動画内コントロールをユーザー操作から保護するシールド -->
+            <div id="player-interaction-shield" class="player-shield" aria-hidden="true"></div>
+          </div>
+
+          <!-- 動画直下の共通コントロールバー -->
+          <div id="control-bar" class="control-bar">
+            <div class="control-buttons">
+              <button id="prev-button" class="ctrl-btn" type="button" title="前の曲" aria-label="前の曲">⏮</button>
+              <button id="play-pause-button" class="ctrl-btn ctrl-btn-main" type="button" title="再生 / 一時停止" aria-label="再生 / 一時停止">⏸</button>
+              <button id="next-button" class="ctrl-btn" type="button" title="次の曲" aria-label="次の曲">⏭</button>
+            </div>
+            <div class="seek-area">
+              <span id="time-current" class="time-label">00:00</span>
+              <input id="seek-bar" class="seek-bar" type="range" min="0" max="0" step="0.1" value="0" aria-label="シークバー">
+              <span id="time-duration" class="time-label">00:00</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 楽曲情報 -->
+        <div id="song-info" class="song-info-card">
+          <div class="song-meta-top">
+            <div class="song-titles">
+              <p id="song-title" class="song-title"></p>
+              <p id="song-artist" class="song-artist"></p>
+            </div>
+            <span id="song-service-badge" class="service-badge" hidden></span>
+          </div>
+          <div id="site-links" class="site-links">
+            <button id="open-youtube-button" class="btn btn-secondary btn-sm" type="button" hidden>YouTubeで開く</button>
+            <button id="open-nico-button" class="btn btn-secondary btn-sm" type="button" hidden>ニコニコ動画で開く</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 右カラム：検証済みプレイリスト一覧 -->
+    <aside class="playlist-panel">
+      <div class="playlist-header">
+        <div class="playlist-header-info">
+          <h3>プレイリスト</h3>
+          <p id="playlist-status" class="playlist-status">未設定</p>
+        </div>
+        <button id="clear-playlist-button" class="btn btn-danger-ghost" type="button" hidden>削除</button>
+      </div>
+      <div class="playlist-body">
+        <div id="playlist-empty" class="playlist-empty">
+          「再生」を押すと、再生確認が完了した楽曲から順に表示されます。
+        </div>
+        <ul id="playlist-list" class="playlist-list" hidden></ul>
+      </div>
+    </aside>
+  </div>
+
+  <!-- プレイリスト削除確認モーダル -->
+  <div id="confirm-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="confirm-modal-title">
+      <h4 id="confirm-modal-title">プレイリストを削除しますか？</h4>
+      <p>現在のプレイリストをすべて削除し、再生と楽曲の検証を完全に停止します。</p>
+      <div class="modal-actions">
+        <button id="confirm-cancel-button" class="btn btn-secondary btn-sm" type="button">キャンセル</button>
+        <button id="confirm-delete-button" class="btn btn-danger btn-sm" type="button">削除する</button>
       </div>
     </div>
+  </div>
 
-    <div id="player-container">
-      <!-- YouTube -->
-      <div id="youtube-container" hidden>
-        <div id="youtube-player"></div>
+  <!-- 絞り込み設定モーダル（次ステップで詳細フォーム接続予定） -->
+  <div id="filter-modal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="filter-modal-title">
+      <h4 id="filter-modal-title">絞り込み設定</h4>
+      <p>絞り込み条件の編集フォームは次のステップで実装予定です。現在はデフォルト条件（Original / Remaster / Remix）で検索されます。</p>
+      <div class="modal-actions">
+        <button id="filter-close-button" class="btn btn-primary btn-sm" type="button">閉じる</button>
       </div>
-
-      <!-- ニコニコ動画 -->
-      <div id="nico-container" hidden></div>
     </div>
   </div>
 </body>
