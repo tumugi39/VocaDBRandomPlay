@@ -394,6 +394,7 @@ def filter_niconico_ids(
                 params[f"filters[contentId][{idx}]"] = vid
 
             response = requests.get(URL, params=params, headers=HEADERS, timeout=10)
+            response.raise_for_status()
 
             data = response.json().get("data", [])
 
