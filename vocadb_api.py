@@ -560,12 +560,19 @@ def create_music_playlist(
 
 if __name__ == "__main__":
     # デバッグ用のテスト(50件取得)
-
-    # コマンドライン引数で "full_test" が指定されていれば、50件ではなく500件取得する
+    # 引数無しなら50件取得し、そこからランダムに5件表示する。
+    
+    # コマンドライン引数:
+    # "test" が指定されていれば、取得した50件のjsonデータをそのまま表示する
+    # "full_test" が指定されていれば、50件ではなく500件取得する
     # "embed_test" が指定されていれば、ニコニコ動画の埋め込みプレイヤーでの再生可否関数をテストする
+
     is_test_mode = True
+    is_print_data = False
     if len(sys.argv) > 1:
-        if sys.argv[1] == "embed_test":
+        if sys.argv[1] == "test":
+            is_print_data = True
+        elif sys.argv[1] == "embed_test":
             video_ids = ["sm47104468", "sm28636906", "sm40000000"] # テスト用(視聴可能、視聴不可、非公開)
 
             for i, vid in enumerate(video_ids, 1):
@@ -578,6 +585,7 @@ if __name__ == "__main__":
                 else:
                     sys.exit(0)
         elif sys.argv[1] == "full_test":
+            is_print_data = True
             is_test_mode = False
 
     search_params = VocaDBSearchParams()
@@ -585,4 +593,11 @@ if __name__ == "__main__":
     if playlist["error"]:
         print(f"Error: {playlist['error']}")
     else:
-        print(playlist["data"])
+        if is_print_data:
+            print(playlist["data"])
+        else:
+            print(f"取得件数: {len(playlist['data'])}件")
+            picked = random.sample(playlist["data"], min(5, len(playlist["data"])))  # 取得したプレイリストの中からランダムに5件表示
+            print("ランダムに選ばれた5件の曲情報")
+            for song in picked:
+                print(f"{('https://youtu.be/'+song['youtube_videoId']) if song['youtube_videoId'] is not None else ('https://nico.ms/'+song['niconico_videoId'])} - {song['musicName']} by {song['artistName']}")
