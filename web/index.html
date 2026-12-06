@@ -152,13 +152,125 @@
     </div>
   </div>
 
-  <!-- 絞り込み設定モーダル（次ステップで詳細フォーム接続予定） -->
+  <!-- 絞り込み設定モーダル -->
   <div id="filter-modal" class="modal-backdrop" hidden>
-    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="filter-modal-title">
-      <h4 id="filter-modal-title">絞り込み設定</h4>
-      <p>絞り込み条件の編集フォームは次のステップで実装予定です。現在はデフォルト条件（Original / Remaster / Remix）で検索されます。</p>
-      <div class="modal-actions">
-        <button id="filter-close-button" class="btn btn-primary btn-sm" type="button">閉じる</button>
+    <div class="modal-card filter-modal-card" role="dialog" aria-modal="true" aria-labelledby="filter-modal-title">
+      <div class="filter-modal-header">
+        <h4 id="filter-modal-title">絞り込み設定</h4>
+        <button id="filter-close-x" class="modal-close-btn" type="button" aria-label="閉じる" title="閉じる">×</button>
+      </div>
+
+      <div id="filter-error" class="filter-error-banner" role="alert" hidden></div>
+
+      <div class="filter-modal-body">
+        <!-- 曲タイプ -->
+        <section class="filter-section">
+          <div class="filter-section-header">
+            <span class="filter-section-title">曲タイプ</span>
+          </div>
+          <div class="song-type-group">
+            <label class="type-chip">
+              <input type="checkbox" name="songType" value="Original" checked>
+              <span>オリジナル</span>
+            </label>
+            <label class="type-chip">
+              <input type="checkbox" name="songType" value="Remaster" checked>
+              <span>リマスター</span>
+            </label>
+            <label class="type-chip">
+              <input type="checkbox" name="songType" value="Remix" checked>
+              <span>リミックス</span>
+            </label>
+          </div>
+        </section>
+
+        <!-- キャラクター -->
+        <section class="filter-section">
+          <div class="filter-section-header">
+            <span class="filter-section-title">キャラクター</span>
+            <div class="character-header-meta">
+              <span id="character-selected-count" class="character-count-badge">0人選択中</span>
+              <button id="character-clear-button" class="btn-link" type="button" disabled>選択解除</button>
+            </div>
+          </div>
+
+          <div class="filter-mode-row">
+            <div class="mode-group">
+              <span class="mode-label">複数選択条件</span>
+              <div class="segmented-control" role="group" aria-label="複数選択条件">
+                <button class="segment-btn active" type="button" data-artist-filter-mode="OR" aria-pressed="true">OR（いずれか）</button>
+                <button class="segment-btn" type="button" data-artist-filter-mode="AND" aria-pressed="false">AND（すべて）</button>
+              </div>
+            </div>
+            <div class="mode-group">
+              <span class="mode-label">一致条件</span>
+              <div class="segmented-control" role="group" aria-label="一致条件">
+                <button class="segment-btn active" type="button" data-artist-match-mode="partial" aria-pressed="true">部分一致（含む）</button>
+                <button class="segment-btn" type="button" data-artist-match-mode="exact" aria-pressed="false">完全一致（指定のみ）</button>
+              </div>
+            </div>
+          </div>
+
+          <p id="character-mode-hint" class="character-mode-hint">未選択（すべてのキャラクターが対象）</p>
+          <p id="kotonoha-pair-note" class="kotonoha-note" hidden>※ 琴葉茜・葵の合体ボイスバンク登録曲も自動的に含まれます</p>
+
+          <input id="character-search-input" class="filter-input character-search-input" type="search" placeholder="キャラ名で検索..." autocomplete="off">
+
+          <div id="character-grid" class="character-grid" role="group" aria-label="キャラクター選択"></div>
+        </section>
+
+        <!-- 投稿期間 -->
+        <section class="filter-section">
+          <div class="filter-section-header">
+            <span class="filter-section-title">投稿期間</span>
+            <button id="date-clear-button" class="btn-link" type="button">クリア</button>
+          </div>
+          <div class="range-inputs">
+            <label class="range-field">
+              <span class="range-field-label">開始日</span>
+              <input id="filter-after-date" class="filter-input" type="date">
+            </label>
+            <span class="range-sep">〜</span>
+            <label class="range-field">
+              <span class="range-field-label">終了日</span>
+              <input id="filter-before-date" class="filter-input" type="date">
+            </label>
+          </div>
+        </section>
+
+        <!-- 再生数 -->
+        <section class="filter-section">
+          <div class="filter-section-header">
+            <span class="filter-section-title">再生数</span>
+          </div>
+          <p class="character-mode-hint">※ 片方のみ指定した場合、そのプラットフォームの条件を満たす楽曲のみを対象にします</p>
+          <div class="views-filter-rows">
+            <div class="range-row">
+              <span class="platform-label youtube">YouTube</span>
+              <div class="range-inputs">
+                <input id="filter-yt-min" class="filter-input" type="number" min="0" step="1" inputmode="numeric" placeholder="最低再生数">
+                <span class="range-sep">〜</span>
+                <input id="filter-yt-max" class="filter-input" type="number" min="0" step="1" inputmode="numeric" placeholder="最高再生数">
+              </div>
+            </div>
+            <div class="range-row">
+              <span class="platform-label niconico">ニコニコ動画</span>
+              <div class="range-inputs">
+                <input id="filter-nico-min" class="filter-input" type="number" min="0" step="1" inputmode="numeric" placeholder="最低再生数">
+                <span class="range-sep">〜</span>
+                <input id="filter-nico-max" class="filter-input" type="number" min="0" step="1" inputmode="numeric" placeholder="最高再生数">
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <div class="filter-modal-footer">
+        <button id="filter-reset-button" class="btn btn-secondary btn-sm" type="button">デフォルトに戻す</button>
+        <div class="modal-actions">
+          <button id="filter-cancel-button" class="btn btn-secondary btn-sm" type="button">キャンセル</button>
+          <button id="filter-apply-button" class="btn btn-primary btn-sm" type="button">適用</button>
+        </div>
       </div>
     </div>
   </div>

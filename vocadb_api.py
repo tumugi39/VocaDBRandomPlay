@@ -1,4 +1,5 @@
 import os
+import math
 import time
 import json
 import requests
@@ -20,6 +21,110 @@ HEADERS = {
     # VocaDB APIのルールに従い、識別可能なUser-Agentを指定する
     "User-Agent": "VocaDBRandomPlay/1.0 (https://github.com/tumugi39/VocaDBRandomPlay)"
 }
+
+KOTONOHA_AKANE_ID = 40988
+KOTONOHA_AOI_ID = 40989
+KOTONOHA_COMBINED_ID = 129575
+
+SELECTABLE_VOICEBANKS: tuple[dict, ...] = (
+    {"name": "初音ミク", "id": 1},
+    {"name": "巡音ルカ", "id": 2},
+    {"name": "鏡音リン", "id": 14},
+    {"name": "鏡音レン", "id": 15},
+    {"name": "MEIKO", "id": 176},
+    {"name": "KAITO", "id": 71},
+    {"name": "GUMI", "id": 3},
+    {"name": "IA", "id": 504},
+    {"name": "OИE", "id": 31062},
+    {"name": "Lily", "id": 139},
+    {"name": "神威がくぽ", "id": 12},
+    {"name": "flower", "id": 21165},
+    {"name": "歌愛ユキ", "id": 191},
+    {"name": "VY1", "id": 117},
+    {"name": "VY2", "id": 118},
+    {"name": "Fukase", "id": 40866},
+    {"name": "音街ウナ", "id": 170649},
+    {"name": "猫村いろは", "id": 77},
+    {"name": "重音テト", "id": 140308},
+    {"name": "足立レイ", "id": 134059},
+    {"name": "ゲキヤク", "id": 57096},
+    {"name": "カゼヒキ", "id": 43443},
+    {"name": "ナースロボ_タイプT", "id": 133742},
+    {"name": "可不", "id": 83928},
+    {"name": "星界", "id": 99953},
+    {"name": "裏命", "id": 105295},
+    {"name": "花隈千冬", "id": 103592},
+    {"name": "小春六花", "id": 85853},
+    {"name": "夏色花梨", "id": 94959},
+    {"name": "双葉湊音", "id": 134307},
+    {"name": "Mai", "id": 110703},
+    {"name": "SOLARIA", "id": 76317},
+    {"name": "知声", "id": 99757},
+    {"name": "#kzn", "id": 134309},
+    {"name": "結月ゆかり", "id": 134288},
+    {"name": "紲星あかり", "id": 134289},
+    {"name": "琴葉茜", "id": 40988},
+    {"name": "琴葉葵", "id": 40989},
+    {"name": "ずんだもん", "id": 119812},
+    {"name": "東北きりたん", "id": 106530},
+    {"name": "AquesTalk - 女声1(ゆっくり霊夢)", "id": 11830},
+)
+
+SELECTABLE_VOICEBANK_MAP: dict[int, str] = {
+    item["id"]: item["name"] for item in SELECTABLE_VOICEBANKS
+}
+
+VOICEBANK_SEARCH_KEYWORDS: dict[int, str] = {
+    KOTONOHA_COMBINED_ID: "琴葉",
+    11830: "AquesTalk",
+    21165: "flower",
+    31062: "OИE",
+}
+
+VOICEBANK_ARTIST_TYPES: frozenset[str] = frozenset({
+    "Vocaloid",
+    "CeVIO",
+    "SynthesizerV",
+    "NEUTRINO",
+    "VoiSona",
+    "NewType",
+    "Voiceroid",
+    "VOICEVOX",
+    "AIVOICE",
+    "UTAU",
+    "ACEVirtualSinger",
+    "OtherVoiceSynthesizer",
+    "Unknown",
+})
+
+ALLOWED_SONG_TYPES: frozenset[str] = frozenset({
+    "Original",
+    "Remaster",
+    "Remix",
+})
+
+# セッション内キャッシュ（子ボイスバンク解決用）
+_VOICEBANK_SUBTREE_CACHE: dict[int, frozenset[int]] = {}
+_ARTIST_BASE_CACHE: dict[int, int | None] = {}
+
+
+def get_selectable_voicebanks() -> list[dict]:
+    """UI で選択可能なボイスバンク一覧（CSV準拠41キャラ）を返す"""
+    return [dict(item) for item in SELECTABLE_VOICEBANKS]
+
+
+def _is_date_only(value: datetime.datetime | datetime.date | str | None) -> bool:
+    if value is None or value == "":
+        return False
+    if isinstance(value, datetime.datetime):
+        return False
+    if isinstance(value, datetime.date):
+        return True
+    if isinstance(value, str):
+        text = value.strip()
+        return bool(text) and ("T" not in text) and (" " not in text)
+    return False
+
 
 def _normalize_date(value: datetime.datetime | datetime.date | str | None) -> datetime.datetime | None:
     if value is None or value == "":
@@ -53,7 +158,10 @@ def _normalize_views_dict(views: dict[str, int | str | None] | None) -> dict[str
         if val is None or val == "":
             result[key] = None
         else:
-            result[key] = int(val)
+            parsed = int(val)
+            if parsed < 0:
+                raise ValueError(f"{key}の再生数は0以上を指定してください: {parsed}")
+            result[key] = parsed
     return result
 
 
@@ -62,7 +170,7 @@ def _normalize_int_list(values: list[int | str] | None) -> list[int] | None:
         return None
     if not isinstance(values, list):
         raise TypeError(f"整数リストの型が不正です: {type(values).__name__}")
-    normalized = [int(v) for v in values if v is not None and v != ""]
+    normalized = list(dict.fromkeys(int(v) for v in values if v is not None and v != ""))
     return normalized if normalized else None
 
 
@@ -72,10 +180,48 @@ def _normalize_optional_int(value: int | str | None) -> int | None:
     return int(value)
 
 
+def _normalize_artist_filter_mode(value: str | None) -> str:
+    if value is None or value == "":
+        return "OR"
+    if not isinstance(value, str):
+        raise TypeError(f"artistFilterMode の型が不正です: {type(value).__name__}")
+    upper = value.strip().upper()
+    if upper not in ("OR", "AND"):
+        raise ValueError(f"artistFilterMode は 'OR' または 'AND' を指定してください: {value!r}")
+    return upper
+
+
+def _normalize_artist_match_mode(value: str | None) -> str:
+    if value is None or value == "":
+        return "partial"
+    if not isinstance(value, str):
+        raise TypeError(f"artistMatchMode の型が不正です: {type(value).__name__}")
+    lower = value.strip().lower()
+    if lower not in ("partial", "exact"):
+        raise ValueError(f"artistMatchMode は 'partial' または 'exact' を指定してください: {value!r}")
+    return lower
+
+
+def _normalize_song_types(values: list[str] | None) -> list[str] | None:
+    if values is None:
+        return None
+    if not isinstance(values, list):
+        raise TypeError(f"songTypes の型が不正です: {type(values).__name__}")
+    normalized = list(dict.fromkeys(str(v).strip() for v in values if v is not None and str(v).strip()))
+    if not normalized:
+        return None
+    invalid = [v for v in normalized if v not in ALLOWED_SONG_TYPES]
+    if invalid:
+        raise ValueError(f"未対応の曲タイプが含まれています: {invalid}")
+    return normalized
+
+
 class VocaDBSearchParams:
     ALLOWED_KEYS = frozenset({
         "songTypes",
         "artistId",
+        "artistFilterMode",
+        "artistMatchMode",
         "afterDate",
         "beforeDate",
         "min_views",
@@ -88,6 +234,8 @@ class VocaDBSearchParams:
         self,
         songTypes: list[str] | None = None,
         artistId: list[int] | None = None,
+        artistFilterMode: str | None = "OR",
+        artistMatchMode: str | None = "partial",
         afterDate: datetime.datetime | datetime.date | str | None = None,
         beforeDate: datetime.datetime | datetime.date | str | None = None,
         min_views: dict[str, int | None] | None = None,
@@ -95,14 +243,41 @@ class VocaDBSearchParams:
         excludedTagIds: list[int] | None = None,
         releaseEventId: int | None = None,
     ):
-        self.songTypes = list(songTypes) if songTypes else None
+        """
+        VocaDBの検索パラメータを表すクラス
+        Parameters:
+            songTypes: 曲の種類
+            artistId: アーティストID
+            artistFilterMode: 複数アーティスト条件（'OR' または 'AND'）
+            artistMatchMode: アーティスト一致条件（'partial' または 'exact'）
+            afterDate: 指定日付以降
+            beforeDate: 指定日付以前
+            min_views: 最小再生数
+            max_views: 最大再生数
+            excludedTagIds: 除外するタグID
+            releaseEventId: リリースイベントID
+        """
+        self.songTypes = _normalize_song_types(songTypes)
         self.artistId = _normalize_int_list(artistId)
+        self.artistFilterMode = _normalize_artist_filter_mode(artistFilterMode)
+        self.artistMatchMode = _normalize_artist_match_mode(artistMatchMode)
         self.afterDate = _normalize_date(afterDate)
         self.beforeDate = _normalize_date(beforeDate)
+        self._before_date_is_date_only = _is_date_only(beforeDate)
         self.min_views = _normalize_views_dict(min_views)
         self.max_views = _normalize_views_dict(max_views)
         self.excludedTagIds = _normalize_int_list(excludedTagIds)
         self.releaseEventId = _normalize_optional_int(releaseEventId)
+
+        if self.afterDate and self.beforeDate and self.afterDate > self.beforeDate:
+            raise ValueError("投稿期間の開始日は終了日以前を指定してください。")
+
+        platform_labels = {"Youtube": "YouTube", "NicoNicoDouga": "ニコニコ動画"}
+        for key, label in platform_labels.items():
+            min_v = self.min_views.get(key)
+            max_v = self.max_views.get(key)
+            if min_v is not None and max_v is not None and min_v > max_v:
+                raise ValueError(f"{label}の最低再生数は最高再生数以下を指定してください。")
 
     @classmethod
     def from_dict(cls, params: dict | None) -> "VocaDBSearchParams":
@@ -162,19 +337,411 @@ def select_non_overlapping_numbers(
 
     return result
 
+def _get_artist_base_id(artist_id: int) -> int | None:
+    if artist_id in _ARTIST_BASE_CACHE:
+        return _ARTIST_BASE_CACHE[artist_id]
+
+    url = f"https://vocadb.net/api/artists/{artist_id}"
+    try:
+        res = requests.get(url, params={"fields": "BaseVoicebank"}, headers=HEADERS, timeout=15)
+        res.raise_for_status()
+        data = res.json()
+        base = data.get("baseVoicebank")
+        base_id = base.get("id") if isinstance(base, dict) else None
+    except Exception:
+        base_id = None
+
+    _ARTIST_BASE_CACHE[artist_id] = base_id
+    return base_id
+
+
+def _get_voicebank_subtree_ids(base_id: int) -> frozenset[int]:
+    """指定ベースボイスバンクIDと全子ボイスバンクIDの集合を返す（セッション内キャッシュ付き）"""
+    if base_id in _VOICEBANK_SUBTREE_CACHE:
+        return _VOICEBANK_SUBTREE_CACHE[base_id]
+
+    keyword = VOICEBANK_SEARCH_KEYWORDS.get(base_id) or SELECTABLE_VOICEBANK_MAP.get(base_id)
+    if not keyword:
+        try:
+            res = requests.get(
+                f"https://vocadb.net/api/artists/{base_id}",
+                params={"fields": "BaseVoicebank", "lang": "Japanese"},
+                headers=HEADERS,
+                timeout=15,
+            )
+            res.raise_for_status()
+            info = res.json()
+            keyword = info.get("name") or ""
+            base = info.get("baseVoicebank")
+            _ARTIST_BASE_CACHE[base_id] = base.get("id") if isinstance(base, dict) else None
+        except Exception:
+            keyword = ""
+
+    parent_map: dict[int, int | None] = {}
+    if keyword:
+        try:
+            res = requests.get(
+                "https://vocadb.net/api/artists",
+                params={
+                    "query": keyword,
+                    "nameMatchMode": "Partial",
+                    "allowBaseVoicebanks": True,
+                    "fields": "BaseVoicebank",
+                    "maxResults": 100,
+                    "lang": "Japanese",
+                },
+                headers=HEADERS,
+                timeout=15,
+            )
+            res.raise_for_status()
+            items = res.json().get("items", [])
+            for item in items:
+                item_id = item.get("id")
+                if item_id is None:
+                    continue
+                bv = item.get("baseVoicebank")
+                bv_id = bv.get("id") if isinstance(bv, dict) else None
+                parent_map[item_id] = bv_id
+                _ARTIST_BASE_CACHE[item_id] = bv_id
+        except Exception:
+            pass
+
+    subtree: set[int] = {base_id}
+    for candidate_id in parent_map:
+        curr: int | None = candidate_id
+        visited: set[int] = set()
+        while curr is not None and curr not in visited and len(visited) < 8:
+            visited.add(curr)
+            if curr == base_id:
+                subtree.add(candidate_id)
+                break
+            if curr in parent_map:
+                curr = parent_map[curr]
+            elif curr in _ARTIST_BASE_CACHE:
+                curr = _ARTIST_BASE_CACHE[curr]
+            else:
+                break
+
+    result = frozenset(subtree)
+    _VOICEBANK_SUBTREE_CACHE[base_id] = result
+    return result
+
+
+def _resolve_vocalist_ancestors(
+    artist_id: int,
+    precomputed_subtrees: dict[int, frozenset[int]],
+    lookup_budget: list[int],
+) -> set[int]:
+    ancestors: set[int] = {artist_id}
+    for base_id, subtree in precomputed_subtrees.items():
+        if artist_id in subtree:
+            ancestors.add(base_id)
+
+    curr: int | None = artist_id
+    visited: set[int] = set()
+    while curr is not None and curr not in visited and len(visited) < 6:
+        visited.add(curr)
+        if curr in _ARTIST_BASE_CACHE:
+            parent_id = _ARTIST_BASE_CACHE[curr]
+        elif lookup_budget[0] > 0:
+            lookup_budget[0] -= 1
+            parent_id = _get_artist_base_id(curr)
+        else:
+            break
+        if parent_id is None:
+            break
+        ancestors.add(parent_id)
+        for base_id, subtree in precomputed_subtrees.items():
+            if parent_id in subtree:
+                ancestors.add(base_id)
+        curr = parent_id
+
+    return ancestors
+
+
+def _extract_song_vocalists(song: dict) -> list[dict]:
+    return [
+        entry
+        for entry in song.get("artists", [])
+        if "Vocalist" in (entry.get("categories") or "")
+    ]
+
+
+def _classify_vocalist_token(
+    ancestors: set[int],
+    selected_set: set[int],
+    has_kotonoha_pair: bool,
+) -> int | str | None:
+    # 琴葉茜(40988)・琴葉葵(40989)は親が129575のため、必ず129575より先に判定する
+    if KOTONOHA_AKANE_ID in ancestors:
+        return KOTONOHA_AKANE_ID if KOTONOHA_AKANE_ID in selected_set else None
+    if KOTONOHA_AOI_ID in ancestors:
+        return KOTONOHA_AOI_ID if KOTONOHA_AOI_ID in selected_set else None
+    if KOTONOHA_COMBINED_ID in ancestors:
+        return "kotonoha_combined" if has_kotonoha_pair else None
+
+    for base_id in selected_set:
+        if base_id in ancestors:
+            return base_id
+    return None
+
+
+def _song_matches_artist_rules(
+    song: dict,
+    selected_ids: list[int],
+    filter_mode: str,
+    match_mode: str,
+    subtrees: dict[int, frozenset[int]],
+    lookup_budget: list[int],
+    single_group_exact_fastpath: bool = False,
+) -> bool:
+    vocalists = _extract_song_vocalists(song)
+    if not vocalists:
+        return False
+
+    if single_group_exact_fastpath and len(vocalists) == 1:
+        return True
+
+    selected_set = set(selected_ids)
+    has_kotonoha_pair = (
+        KOTONOHA_AKANE_ID in selected_set and KOTONOHA_AOI_ID in selected_set
+    )
+
+    matched_tokens: set[int | str] = set()
+    has_outsider = False
+
+    for entry in vocalists:
+        artist_obj = entry.get("artist")
+        if not isinstance(artist_obj, dict) or artist_obj.get("id") is None:
+            has_outsider = True
+            if match_mode == "exact":
+                return False
+            continue
+
+        vid = artist_obj["id"]
+        atype = artist_obj.get("artistType", "")
+
+        quick_ancestors: set[int] = {vid}
+        for base_id, subtree in subtrees.items():
+            if vid in subtree:
+                quick_ancestors.add(base_id)
+
+        token = _classify_vocalist_token(quick_ancestors, selected_set, has_kotonoha_pair)
+
+        if token is None:
+            # 他の既知ベースキャラ、またはボイスバンク以外のアーティスト種別なら即座に選択外と判定
+            if (vid in SELECTABLE_VOICEBANK_MAP and vid not in selected_set) or (
+                atype and atype not in VOICEBANK_ARTIST_TYPES
+            ):
+                has_outsider = True
+                if match_mode == "exact":
+                    return False
+                continue
+
+            # 未キャッシュの子ボイスバンク候補のみ遅延解決
+            full_ancestors = _resolve_vocalist_ancestors(vid, subtrees, lookup_budget)
+            token = _classify_vocalist_token(full_ancestors, selected_set, has_kotonoha_pair)
+
+        if token is None:
+            has_outsider = True
+            if match_mode == "exact":
+                return False
+        else:
+            matched_tokens.add(token)
+
+    if match_mode == "exact" and has_outsider:
+        return False
+
+    covered: set[int] = {t for t in matched_tokens if isinstance(t, int)}
+    if "kotonoha_combined" in matched_tokens:
+        covered.add(KOTONOHA_AKANE_ID)
+        covered.add(KOTONOHA_AOI_ID)
+
+    if filter_mode == "OR":
+        return bool(covered & selected_set)
+    return selected_set.issubset(covered)
+
+
+def _build_artist_query_groups(
+    artist_ids: list[int] | None,
+    filter_mode: str,
+) -> list[list[int]]:
+    if not artist_ids:
+        return [[]]
+
+    has_kotonoha_pair = (
+        KOTONOHA_AKANE_ID in artist_ids and KOTONOHA_AOI_ID in artist_ids
+    )
+
+    if filter_mode == "OR" or len(artist_ids) == 1:
+        if has_kotonoha_pair:
+            effective_ids: list[int] = []
+            kotonoha_added = False
+            for aid in artist_ids:
+                if aid in (KOTONOHA_AKANE_ID, KOTONOHA_AOI_ID):
+                    if not kotonoha_added:
+                        effective_ids.append(KOTONOHA_COMBINED_ID)
+                        kotonoha_added = True
+                else:
+                    effective_ids.append(aid)
+            return [[aid] for aid in effective_ids]
+        return [[aid] for aid in artist_ids]
+
+    # AND (2人以上)
+    if has_kotonoha_pair:
+        others = [
+            aid for aid in artist_ids if aid not in (KOTONOHA_AKANE_ID, KOTONOHA_AOI_ID)
+        ]
+        return [
+            others + [KOTONOHA_AKANE_ID, KOTONOHA_AOI_ID],
+            others + [KOTONOHA_COMBINED_ID],
+        ]
+    return [list(artist_ids)]
+
+
+def _allocate_fetch_slots(
+    active_groups: list[tuple[list[int], int]],
+    total_budget: int,
+    once_fetch_count: int,
+) -> list[tuple[list[int], int, int]]:
+    """各クエリグループに対して合計 total_budget 枠以内で取得回数を配分する"""
+    if not active_groups:
+        return []
+    if len(active_groups) == 1:
+        group, total_count = active_groups[0]
+        return [(group, total_count, total_budget)]
+
+    if len(active_groups) > total_budget:
+        sampled = random.sample(active_groups, total_budget)
+        return [(group, total_count, 1) for group, total_count in sampled]
+
+    max_fetches = [
+        max(1, math.ceil(total_count / once_fetch_count))
+        for _, total_count in active_groups
+    ]
+    slots = [1] * len(active_groups)
+    remaining = total_budget - sum(slots)
+
+    while remaining > 0:
+        candidates = [
+            idx for idx in range(len(active_groups)) if slots[idx] < max_fetches[idx]
+        ]
+        if not candidates:
+            break
+
+        total_weight = sum(active_groups[idx][1] for idx in candidates)
+        if total_weight <= 0:
+            for idx in candidates:
+                if remaining <= 0:
+                    break
+                slots[idx] += 1
+                remaining -= 1
+            break
+
+        exact_shares = [
+            (idx, remaining * active_groups[idx][1] / total_weight)
+            for idx in candidates
+        ]
+        added_any = False
+        for idx, share in exact_shares:
+            add = min(int(share), max_fetches[idx] - slots[idx], remaining)
+            if add > 0:
+                slots[idx] += add
+                remaining -= add
+                added_any = True
+
+        if remaining > 0:
+            exact_shares.sort(key=lambda pair: (pair[1] - int(pair[1]), active_groups[pair[0]][1]), reverse=True)
+            for idx, _ in exact_shares:
+                if remaining <= 0:
+                    break
+                if slots[idx] < max_fetches[idx]:
+                    slots[idx] += 1
+                    remaining -= 1
+                    added_any = True
+
+        if not added_any:
+            break
+
+    return [
+        (group, total_count, slot)
+        for (group, total_count), slot in zip(active_groups, slots)
+    ]
+
+
+def _filter_songs_by_artist_rules(
+    songs: list[dict],
+    search_params: VocaDBSearchParams,
+) -> list[dict]:
+    selected_ids = search_params.artistId or []
+    if not selected_ids:
+        return songs
+
+    has_kotonoha_pair = (
+        KOTONOHA_AKANE_ID in selected_ids and KOTONOHA_AOI_ID in selected_ids
+    )
+    subtree_targets: list[int] = list(selected_ids)
+    if has_kotonoha_pair and KOTONOHA_COMBINED_ID not in subtree_targets:
+        subtree_targets.append(KOTONOHA_COMBINED_ID)
+    elif KOTONOHA_AKANE_ID in selected_ids or KOTONOHA_AOI_ID in selected_ids:
+        # 茜または葵の片方のみ選択時でも、合体ボイスバンクや姉妹の誤一致を防ぐため3系統を把握しておく
+        for kid in (KOTONOHA_AKANE_ID, KOTONOHA_AOI_ID, KOTONOHA_COMBINED_ID):
+            if kid not in subtree_targets:
+                subtree_targets.append(kid)
+
+    subtrees: dict[int, frozenset[int]] = {
+        tid: _get_voicebank_subtree_ids(tid) for tid in subtree_targets
+    }
+
+    single_group_exact_fastpath = (
+        len(selected_ids) == 1 and search_params.artistMatchMode == "exact"
+    )
+    lookup_budget = [25]
+
+    return [
+        song
+        for song in songs
+        if _song_matches_artist_rules(
+            song,
+            selected_ids,
+            search_params.artistFilterMode,
+            search_params.artistMatchMode,
+            subtrees,
+            lookup_budget,
+            single_group_exact_fastpath=single_group_exact_fastpath,
+        )
+    ]
+
+
+def _has_view_filter(search_params: VocaDBSearchParams, service: str) -> bool:
+    return (
+        search_params.min_views.get(service) is not None
+        or search_params.max_views.get(service) is not None
+    )
+
+
+def _matches_view_range(
+    views: int | None,
+    min_views: int | None,
+    max_views: int | None,
+) -> bool:
+    if views is None:
+        return False
+    if min_views is not None and views < min_views:
+        return False
+    if max_views is not None and views > max_views:
+        return False
+    return True
+
+
 def vocadb_search(
         search_params: VocaDBSearchParams = None,
         test: bool = False
     ) -> dict:
     """
-    VocaDBでの検索結果を取得します(1回の検索で500件取得します)
+    VocaDBでの検索結果を取得します(1回の検索で最大500件取得します)
     Parameters:
-        songTypes (list[str] | None): 検索する曲タイプのリスト。Noneの場合は全ての曲タイプを対象とする。
-        artistId (list[int] | None): 検索するアーティストIDのリスト。Noneの場合は全てのアーティストを対象とする。
-        afterDate (datetime.datetime | None): 指定した日付以降に公開された曲を検索する。Noneの場合は制限なし。
-        beforeDate (datetime.datetime | None): 指定した日付以前に公開された曲を検索する。Noneの場合は制限なし。
-        excludedTagIds (list[int] | None): 除外するタグIDのリスト。Noneの場合は除外なし。
-        releaseEventId (int | None): 指定したイベントIDで公開された曲を検索する。Noneの場合は制限なし。
+        search_params (VocaDBSearchParams | None): 検索条件。Noneの場合はデフォルト条件を使用。
         test (bool): Trueの場合、デバッグ用に50件のみ取得する。
     Returns:
         dict: 検索結果のデータとエラー情報を含む辞書。データは "data" キーに、エラー情報は "error" キーに格納される。
@@ -193,80 +760,138 @@ def vocadb_search(
     loopCount = 10 # 取得回数
 
     # 2. 検索パラメータの設定
-    params = {
+    base_params = {
         "songTypes": ",".join(song_types),  # 曲タイプ（オリジナル、リミックス、リマスター）
         "childVoicebanks": True,  # 派生音源（Append, V4Xなど）も含める
         "onlyWithPvs": True, # PVがある曲のみ取得
         "sort": "TagUsageCount", # 割とランダムなソート順になる「タグ使用回数」順にソート
         "fields": "PVs,Artists,Tags,ReleaseEvent",  # 動画IDやタグ情報を含める
         "lang": "Japanese",  # 日本語名で取得
-        "maxResults": 1, # 1回の検索で取得する件数（初回はそうヒット件数を取得するために1件のみにする）
+        "maxResults": 1, # 初回は総ヒット件数を取得するために1件のみにする
         "getTotalCount": True,  # 総ヒット件数も取得
     }
 
-    if search_params.artistId:
-        params["artistId"] = search_params.artistId
-
     if search_params.afterDate:
-        params["afterDate"] = search_params.afterDate.isoformat()
+        base_params["afterDate"] = search_params.afterDate.isoformat()
 
     if search_params.beforeDate:
-        params["beforeDate"] = search_params.beforeDate.isoformat()
+        effective_before = (
+            search_params.beforeDate + datetime.timedelta(days=1)
+            if search_params._before_date_is_date_only
+            else search_params.beforeDate
+        )
+        base_params["beforeDate"] = effective_before.isoformat()
 
     if search_params.excludedTagIds:
-        params["excludedTagIds"] = search_params.excludedTagIds
-        params["childTags"] = True  # 派生タグも除外する
+        base_params["excludedTagIds[]"] = search_params.excludedTagIds
+        base_params["childTags"] = True  # 派生タグも除外する
 
     if search_params.releaseEventId:
-        params["releaseEventId"] = search_params.releaseEventId
+        base_params["releaseEventId"] = search_params.releaseEventId
+
+    has_yt_view_filter = _has_view_filter(search_params, "Youtube")
+    has_nico_view_filter = _has_view_filter(search_params, "NicoNicoDouga")
+    if has_yt_view_filter and not has_nico_view_filter:
+        base_params["pvServices"] = "Youtube"
+    elif has_nico_view_filter and not has_yt_view_filter:
+        base_params["pvServices"] = "NicoNicoDouga"
 
     response_data = {
         "data": [],
         "error": None
     }
 
+    query_groups = _build_artist_query_groups(
+        search_params.artistId,
+        search_params.artistFilterMode,
+    )
+
     try:
-        first_response = requests.get(URL, params=params, headers=HEADERS, timeout=10)
-        first_response.raise_for_status()
-        result = first_response.json()
-        total_count = result.get("totalCount", 0)
+        active_groups: list[tuple[list[int], int]] = []
+        for idx, group in enumerate(query_groups):
+            probe_params = base_params.copy()
+            if group:
+                probe_params["artistId[]"] = group
+            first_response = requests.get(URL, params=probe_params, headers=HEADERS, timeout=20)
+            first_response.raise_for_status()
+            result = first_response.json()
+            total_count = result.get("totalCount", 0)
+            if total_count > 0:
+                active_groups.append((group, total_count))
+            if idx < len(query_groups) - 1:
+                time.sleep(0.1)
 
-        offset_flag = False
-
-        if total_count >= loopCount * onceFetchCount:
-            offsets = select_non_overlapping_numbers(0, total_count - onceFetchCount, loopCount, onceFetchCount, False)
-        elif total_count > 0:
-            offset_flag = True
-            offsets = []
-        else:
-            response_data["error"] = "VocaDBの検索結果が存在しないため、ランダムな取得は行えませんでした。"
+        if not active_groups:
+            response_data["error"] = "指定された条件に一致する楽曲が VocaDB に見つかりませんでした。"
             return response_data
 
-        params["maxResults"] = onceFetchCount  # 1回の検索で取得する件数を設定
+        allocated = _allocate_fetch_slots(active_groups, loopCount, onceFetchCount)
+        seen_song_ids: set[int] = set()
+        merged_items: list[dict] = []
 
-        for offset_count in range(loopCount):
+        for group, total_count, slots in allocated:
+            fetch_params = base_params.copy()
+            if group:
+                fetch_params["artistId[]"] = group
+            fetch_params["maxResults"] = onceFetchCount
 
-            if offset_flag:
-                # 今回の取得位置
-                offset = offset_count * onceFetchCount
-                if offset >= total_count:
-                    break
+            offset_flag = False
+            if total_count >= slots * onceFetchCount:
+                offsets = select_non_overlapping_numbers(
+                    0,
+                    total_count - onceFetchCount,
+                    slots,
+                    onceFetchCount,
+                    False,
+                )
             else:
-                offset = offsets[offset_count]
+                offset_flag = True
+                offsets = []
 
-            params["start"] = offset
-            
-            # 3. GETリクエストの送信
-            response = requests.get(URL, params=params, headers=HEADERS, timeout=10)
-            response.raise_for_status()  # HTTPエラー（4xx, 5xx）があれば例外を発生させる
+            for offset_count in range(slots):
+                if offset_flag:
+                    offset = offset_count * onceFetchCount
+                    if offset >= total_count:
+                        break
+                else:
+                    offset = offsets[offset_count]
 
-            data = response.json()
-            if not data.get("items"):
-                break  # データがなければ終了
-            response_data["data"].extend(data.get("items"))
+                fetch_params["start"] = offset
+                response = requests.get(URL, params=fetch_params, headers=HEADERS, timeout=20)
+                response.raise_for_status()
 
-            time.sleep(0.2)  # API制限を避けるために少し待機
+                data = response.json()
+                items = data.get("items")
+                if not items:
+                    break
 
+                for item in items:
+                    song_id = item.get("id")
+                    if song_id is not None:
+                        if song_id in seen_song_ids:
+                            continue
+                        seen_song_ids.add(song_id)
+                    merged_items.append(item)
+
+                time.sleep(0.2)  # API制限を避けるために少し待機
+
+        has_kotonoha_and = bool(
+            search_params.artistId
+            and search_params.artistFilterMode == "AND"
+            and KOTONOHA_AKANE_ID in search_params.artistId
+            and KOTONOHA_AOI_ID in search_params.artistId
+        )
+        needs_post_filter = bool(
+            search_params.artistId
+            and (search_params.artistMatchMode == "exact" or has_kotonoha_and)
+        )
+        if needs_post_filter:
+            merged_items = _filter_songs_by_artist_rules(merged_items, search_params)
+            if not merged_items:
+                response_data["error"] = "指定されたキャラクター条件に一致する楽曲が見つかりませんでした。"
+                return response_data
+
+        response_data["data"] = merged_items
         return response_data
     except requests.exceptions.RequestException as e:
         response_data["error"] = (
@@ -537,6 +1162,33 @@ def _is_recent_niconico_pv(pv: dict, song: dict, cutoff_utc: datetime.datetime) 
     return published >= cutoff_utc
 
 
+def _collect_pv_ids(songs: list[dict], service_name: str) -> list[str]:
+    return [
+        pv.get("pvId")
+        for song in songs
+        for pv in song.get("pvs", [])
+        if pv.get("service") == service_name
+        and pv.get("disabled") == False
+        and pv.get("pvType") == "Original"
+        and pv.get("pvId")
+    ]
+
+
+def _find_recent_niconico_pv(song: dict, cutoff_utc: datetime.datetime) -> dict | None:
+    return next(
+        (
+            pv
+            for pv in song.get("pvs", [])
+            if pv.get("service") == "NicoNicoDouga"
+            and pv.get("disabled") == False
+            and pv.get("pvType") == "Original"
+            and pv.get("pvId")
+            and _is_recent_niconico_pv(pv, song, cutoff_utc)
+        ),
+        None,
+    )
+
+
 def create_music_playlist(
     search_params: VocaDBSearchParams,
     test: bool = False
@@ -544,30 +1196,95 @@ def create_music_playlist(
     vocadb_data = vocadb_search(search_params, test)
     if vocadb_data.get("error"):
         return {"data": [], "error": vocadb_data["error"]}
-    
-    pv_ids = {
-        service_name: [
-            pv.get("pvId")
-            for song in vocadb_data.get("data", [])
-            for pv in song.get("pvs", [])
-            if pv.get("service") == service_name and pv.get("disabled") == False and pv.get("pvType") == "Original"
+
+    songs = vocadb_data.get("data", [])
+    yt_min = search_params.min_views.get("Youtube")
+    yt_max = search_params.max_views.get("Youtube")
+    nico_min = search_params.min_views.get("NicoNicoDouga")
+    nico_max = search_params.max_views.get("NicoNicoDouga")
+
+    has_yt_view_filter = _has_view_filter(search_params, "Youtube")
+    has_nico_view_filter = _has_view_filter(search_params, "NicoNicoDouga")
+    yt_only_view_filter = has_yt_view_filter and not has_nico_view_filter
+    nico_only_view_filter = has_nico_view_filter and not has_yt_view_filter
+
+    snapshot_cutoff_utc = _get_niconico_snapshot_cutoff_utc()
+
+    if nico_only_view_filter:
+        # ニコニコ動画のみ再生数絞り込みがある場合、先にニコニコ条件を満たす楽曲へ絞ってからYouTubeを確認する
+        filtered_niconico_ids = filter_niconico_ids(
+            _collect_pv_ids(songs, "NicoNicoDouga"),
+            nico_min,
+            nico_max,
+        )
+        niconico_playable_views = {
+            item["id"]: item.get("views")
+            for item in filtered_niconico_ids.get("data", [])
+        }
+        candidate_songs = [
+            song
+            for song in songs
+            if any(
+                pv.get("service") == "NicoNicoDouga" and pv.get("pvId") in niconico_playable_views
+                for pv in song.get("pvs", [])
+            )
+            or _find_recent_niconico_pv(song, snapshot_cutoff_utc) is not None
         ]
-        for service_name in ("Youtube", "NicoNicoDouga")
-    }
-
-    # YouTube動画IDのフィルタリング
-    filtered_youtube_ids = filter_youtube_ids(
-        pv_ids["Youtube"],
-        search_params.min_views.get("Youtube"),
-        search_params.max_views.get("Youtube"),
-    )
-
-    # ニコニコ動画IDのフィルタリング
-    filtered_niconico_ids = filter_niconico_ids(
-        pv_ids["NicoNicoDouga"],
-        search_params.min_views.get("NicoNicoDouga"),
-        search_params.max_views.get("NicoNicoDouga"),
-    )
+        filtered_youtube_ids = filter_youtube_ids(
+            _collect_pv_ids(candidate_songs, "Youtube"),
+            yt_min,
+            yt_max,
+        )
+    elif yt_only_view_filter:
+        # YouTubeのみ再生数絞り込みがある場合、先にYouTube条件を満たす楽曲へ絞ってからニコニコを確認する
+        filtered_youtube_ids = filter_youtube_ids(
+            _collect_pv_ids(songs, "Youtube"),
+            yt_min,
+            yt_max,
+        )
+        youtube_playable_views_tmp = {
+            item["id"]: item.get("views")
+            for item in filtered_youtube_ids.get("data", [])
+        }
+        youtube_not_embedded_views_tmp = {
+            item["id"]: item.get("views")
+            for item in filtered_youtube_ids.get("not_embedded", [])
+        }
+        candidate_songs = [
+            song
+            for song in songs
+            if any(
+                pv.get("service") == "Youtube"
+                and (
+                    pv.get("pvId") in youtube_playable_views_tmp
+                    or (
+                        pv.get("pvId") in youtube_not_embedded_views_tmp
+                        and _matches_view_range(
+                            youtube_not_embedded_views_tmp.get(pv.get("pvId")),
+                            yt_min,
+                            yt_max,
+                        )
+                    )
+                )
+                for pv in song.get("pvs", [])
+            )
+        ]
+        filtered_niconico_ids = filter_niconico_ids(
+            _collect_pv_ids(candidate_songs, "NicoNicoDouga"),
+            nico_min,
+            nico_max,
+        )
+    else:
+        filtered_youtube_ids = filter_youtube_ids(
+            _collect_pv_ids(songs, "Youtube"),
+            yt_min,
+            yt_max,
+        )
+        filtered_niconico_ids = filter_niconico_ids(
+            _collect_pv_ids(songs, "NicoNicoDouga"),
+            nico_min,
+            nico_max,
+        )
 
     youtube_playable_views = {
         item["id"]: item.get("views")
@@ -590,34 +1307,140 @@ def create_music_playlist(
         if err
     ]
 
-    snapshot_cutoff_utc = _get_niconico_snapshot_cutoff_utc()
-    has_nico_view_filter = (
-        search_params.min_views.get("NicoNicoDouga") is not None
-        or search_params.max_views.get("NicoNicoDouga") is not None
-    )
-
     playlist = {"data": [], "error": None, "warnings": []}
 
-    for song in vocadb_data.get("data", []):
+    for song in songs:
         pvs = song.get("pvs", [])
         youtube_pv = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in youtube_playable_views), None)
         niconico_pv = next((pv for pv in pvs if pv.get("service") == "NicoNicoDouga" and pv.get("pvId") in niconico_playable_views), None)
-
         not_embedded_youtube = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in youtube_not_embedded_views), None)
+        recent_niconico_pv = _find_recent_niconico_pv(song, snapshot_cutoff_utc) if niconico_pv is None else None
 
-        recent_niconico_pv = None
-        if niconico_pv is None:
-            recent_niconico_pv = next(
-                (
-                    pv for pv in pvs
-                    if pv.get("service") == "NicoNicoDouga"
-                    and pv.get("disabled") == False
-                    and pv.get("pvType") == "Original"
-                    and pv.get("pvId")
-                    and _is_recent_niconico_pv(pv, song, snapshot_cutoff_utc)
-                ),
-                None,
+        if nico_only_view_filter:
+            if niconico_pv is None and recent_niconico_pv is None:
+                continue
+
+            if youtube_pv is not None:
+                append_data = {
+                    "songId": song.get("id"),
+                    "songType": song.get("songType"),
+                    "musicName": song.get("name", "（不明のタイトル）"),
+                    "artistName": song.get("artistString", "（不明のアーティスト）"),
+                    "service": "Youtube",
+                    "youtube_videoId": youtube_pv["pvId"],
+                    "youtube_views": youtube_playable_views[youtube_pv["pvId"]],
+                    "niconico_videoId": niconico_pv["pvId"] if niconico_pv is not None else recent_niconico_pv["pvId"],
+                    "niconico_views": niconico_playable_views[niconico_pv["pvId"]] if niconico_pv is not None else None,
+                    "niconico_views_is_realtime": False,
+                    "niconico_needs_view_filter": niconico_pv is None,
+                }
+                playlist["data"].append(append_data)
+            elif niconico_pv is not None:
+                append_data = {
+                    "songId": song.get("id"),
+                    "songType": song.get("songType"),
+                    "musicName": song.get("name", "（不明のタイトル）"),
+                    "artistName": song.get("artistString", "（不明のアーティスト）"),
+                    "service": "NicoNicoDouga",
+                    "youtube_videoId": None,
+                    "youtube_views": None,
+                    "niconico_videoId": niconico_pv["pvId"],
+                    "niconico_views": niconico_playable_views[niconico_pv["pvId"]],
+                    "niconico_views_is_realtime": False,
+                    "niconico_needs_view_filter": False,
+                }
+                if not_embedded_youtube is not None:
+                    append_data["youtube_videoId"] = not_embedded_youtube["pvId"]
+                    append_data["youtube_views"] = youtube_not_embedded_views[not_embedded_youtube["pvId"]]
+                playlist["data"].append(append_data)
+            elif recent_niconico_pv is not None:
+                append_data = {
+                    "songId": song.get("id"),
+                    "songType": song.get("songType"),
+                    "musicName": song.get("name", "（不明のタイトル）"),
+                    "artistName": song.get("artistString", "（不明のアーティスト）"),
+                    "service": "NicoNicoDouga",
+                    "youtube_videoId": None,
+                    "youtube_views": None,
+                    "niconico_videoId": recent_niconico_pv["pvId"],
+                    "niconico_views": None,
+                    "niconico_views_is_realtime": False,
+                    "niconico_needs_view_filter": True,
+                }
+                if not_embedded_youtube is not None:
+                    append_data["youtube_videoId"] = not_embedded_youtube["pvId"]
+                    append_data["youtube_views"] = youtube_not_embedded_views[not_embedded_youtube["pvId"]]
+                playlist["data"].append(append_data)
+            continue
+
+        if yt_only_view_filter:
+            matching_not_embedded_youtube = (
+                not_embedded_youtube
+                if (
+                    not_embedded_youtube is not None
+                    and _matches_view_range(
+                        youtube_not_embedded_views.get(not_embedded_youtube["pvId"]),
+                        yt_min,
+                        yt_max,
+                    )
+                )
+                else None
             )
+            if youtube_pv is None and matching_not_embedded_youtube is None:
+                continue
+
+            if youtube_pv is not None:
+                append_data = {
+                    "songId": song.get("id"),
+                    "songType": song.get("songType"),
+                    "musicName": song.get("name", "（不明のタイトル）"),
+                    "artistName": song.get("artistString", "（不明のアーティスト）"),
+                    "service": "Youtube",
+                    "youtube_videoId": youtube_pv["pvId"],
+                    "youtube_views": youtube_playable_views[youtube_pv["pvId"]],
+                    "niconico_videoId": None,
+                    "niconico_views": None,
+                    "niconico_views_is_realtime": False,
+                    "niconico_needs_view_filter": False,
+                }
+                if niconico_pv is not None:
+                    append_data["niconico_videoId"] = niconico_pv["pvId"]
+                    append_data["niconico_views"] = niconico_playable_views[niconico_pv["pvId"]]
+                elif recent_niconico_pv is not None:
+                    append_data["niconico_videoId"] = recent_niconico_pv["pvId"]
+                playlist["data"].append(append_data)
+            elif matching_not_embedded_youtube is not None:
+                if niconico_pv is not None:
+                    append_data = {
+                        "songId": song.get("id"),
+                        "songType": song.get("songType"),
+                        "musicName": song.get("name", "（不明のタイトル）"),
+                        "artistName": song.get("artistString", "（不明のアーティスト）"),
+                        "service": "NicoNicoDouga",
+                        "youtube_videoId": matching_not_embedded_youtube["pvId"],
+                        "youtube_views": youtube_not_embedded_views[matching_not_embedded_youtube["pvId"]],
+                        "niconico_videoId": niconico_pv["pvId"],
+                        "niconico_views": niconico_playable_views[niconico_pv["pvId"]],
+                        "niconico_views_is_realtime": False,
+                        "niconico_needs_view_filter": False,
+                    }
+                    playlist["data"].append(append_data)
+                elif recent_niconico_pv is not None:
+                    append_data = {
+                        "songId": song.get("id"),
+                        "songType": song.get("songType"),
+                        "musicName": song.get("name", "（不明のタイトル）"),
+                        "artistName": song.get("artistString", "（不明のアーティスト）"),
+                        "service": "NicoNicoDouga",
+                        "youtube_videoId": matching_not_embedded_youtube["pvId"],
+                        "youtube_views": youtube_not_embedded_views[matching_not_embedded_youtube["pvId"]],
+                        "niconico_videoId": recent_niconico_pv["pvId"],
+                        "niconico_views": None,
+                        "niconico_views_is_realtime": False,
+                        "niconico_needs_view_filter": False,
+                    }
+                    playlist["data"].append(append_data)
+            continue
 
         if youtube_pv is not None:
             append_data = {

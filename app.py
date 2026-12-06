@@ -10,7 +10,12 @@ import asyncio
 import urllib.request
 import webbrowser
 from server import run_server
-from vocadb_api import VocaDBSearchParams, create_music_playlist, isPlayable_nicovideo_embed_html
+from vocadb_api import (
+    VocaDBSearchParams,
+    create_music_playlist,
+    get_selectable_voicebanks,
+    isPlayable_nicovideo_embed_html,
+)
 import webview
 from winrt.windows.media.control import (
     GlobalSystemMediaTransportControlsSessionManager,
@@ -160,6 +165,9 @@ class PlayerApi:
         # JS側の playCurrentSong() 開始時に呼び出して監視をリセットする
         if self._watcher:
             self._watcher.disarm_nico_end_detection()
+
+    def get_voicebanks(self) -> list[dict]:
+        return get_selectable_voicebanks()
 
     def get_new_playlist(self, params: dict | None = None):
         print("プレイリスト取得開始 params: ", params)

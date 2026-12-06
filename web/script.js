@@ -17,6 +17,12 @@ const nativeApi = {
             console.log(message);
         }
     },
+    getVoicebanks() {
+        if (this.isAvailable() && window.pywebview.api.get_voicebanks) {
+            return window.pywebview.api.get_voicebanks();
+        }
+        return Promise.resolve([]);
+    },
     getNewPlaylist(params) {
         return window.pywebview.api.get_new_playlist(params);
     },
@@ -100,10 +106,15 @@ let isSeeking = false;
 let isPollingNicoState = false;
 let currentDuration = 0;
 
-// VocaDBSearchParams 準拠の絞り込み条件
-const currentFilterParams = {
+// VocaDBSearchParams 準拠の絞り込み条件（セッション中保持）
+const KOTONOHA_AKANE_ID = 40988;
+const KOTONOHA_AOI_ID = 40989;
+
+const DEFAULT_FILTER_PARAMS = {
     songTypes: ["Original", "Remaster", "Remix"],
     artistId: null,
+    artistFilterMode: "OR",
+    artistMatchMode: "partial",
     afterDate: null,
     beforeDate: null,
     min_views: { Youtube: null, NicoNicoDouga: null },
@@ -111,6 +122,38 @@ const currentFilterParams = {
     excludedTagIds: null,
     releaseEventId: null,
 };
+
+function cloneFilterParams(src = DEFAULT_FILTER_PARAMS) {
+    return {
+        songTypes: Array.isArray(src.songTypes) ? [...src.songTypes] : [...DEFAULT_FILTER_PARAMS.songTypes],
+        artistId: Array.isArray(src.artistId) && src.artistId.length > 0 ? [...src.artistId] : null,
+        artistFilterMode: src.artistFilterMode === "AND" ? "AND" : "OR",
+        artistMatchMode: src.artistMatchMode === "exact" ? "exact" : "partial",
+        afterDate: src.afterDate || null,
+        beforeDate: src.beforeDate || null,
+        min_views: {
+            Youtube: src.min_views?.Youtube ?? null,
+            NicoNicoDouga: src.min_views?.NicoNicoDouga ?? null,
+        },
+        max_views: {
+            Youtube: src.max_views?.Youtube ?? null,
+            NicoNicoDouga: src.max_views?.NicoNicoDouga ?? null,
+        },
+        excludedTagIds: Array.isArray(src.excludedTagIds) ? [...src.excludedTagIds] : null,
+        releaseEventId: src.releaseEventId ?? null,
+    };
+}
+
+let currentFilterParams = cloneFilterParams(DEFAULT_FILTER_PARAMS);
+let activeFilterParams = cloneFilterParams(DEFAULT_FILTER_PARAMS);
+
+// ボイスバンク一覧・モーダル編集中の下書き状態
+let voicebankList = [];
+const voicebankNameById = new Map();
+let voicebanksLoadPromise = null;
+let draftSelectedArtistIds = new Set();
+let draftArtistFilterMode = "OR";
+let draftArtistMatchMode = "partial";
 
 // --- DOM 要素参照 ---
 const idlePanel = document.getElementById("idle-panel");
@@ -156,7 +199,27 @@ const confirmCancelButton = document.getElementById("confirm-cancel-button");
 const confirmDeleteButton = document.getElementById("confirm-delete-button");
 
 const filterModal = document.getElementById("filter-modal");
-const filterCloseButton = document.getElementById("filter-close-button");
+const filterCloseXButton = document.getElementById("filter-close-x");
+const filterErrorElement = document.getElementById("filter-error");
+const songTypeCheckboxes = Array.from(document.querySelectorAll('input[name="songType"]'));
+const characterSelectedCountElement = document.getElementById("character-selected-count");
+const characterClearButton = document.getElementById("character-clear-button");
+const artistFilterModeButtons = Array.from(document.querySelectorAll("[data-artist-filter-mode]"));
+const artistMatchModeButtons = Array.from(document.querySelectorAll("[data-artist-match-mode]"));
+const characterModeHintElement = document.getElementById("character-mode-hint");
+const kotonohaPairNoteElement = document.getElementById("kotonoha-pair-note");
+const characterSearchInput = document.getElementById("character-search-input");
+const characterGridElement = document.getElementById("character-grid");
+const filterAfterDateInput = document.getElementById("filter-after-date");
+const filterBeforeDateInput = document.getElementById("filter-before-date");
+const dateClearButton = document.getElementById("date-clear-button");
+const filterYtMinInput = document.getElementById("filter-yt-min");
+const filterYtMaxInput = document.getElementById("filter-yt-max");
+const filterNicoMinInput = document.getElementById("filter-nico-min");
+const filterNicoMaxInput = document.getElementById("filter-nico-max");
+const filterResetButton = document.getElementById("filter-reset-button");
+const filterCancelButton = document.getElementById("filter-cancel-button");
+const filterApplyButton = document.getElementById("filter-apply-button");
 
 // YouTube IFrame API の読み込み
 const ytApiTag = document.createElement("script");
@@ -289,12 +352,31 @@ function renderSongViews(song) {
     songViewsContainer.hidden = !(hasYtViews || hasNicoViews);
 }
 
+function formatCharacterSummary() {
+    const ids = currentFilterParams.artistId;
+    if (!Array.isArray(ids) || ids.length === 0) {
+        return "指定なし";
+    }
+    const names = ids.map((id) => voicebankNameById.get(id) || `ID:${id}`);
+    const namesText = names.length <= 3
+        ? names.join("・")
+        : `${names.slice(0, 3).join("・")} ほか ${names.length - 3} 人`;
+    const matchLabel = currentFilterParams.artistMatchMode === "exact" ? "完全一致" : "部分一致";
+    if (ids.length === 1) {
+        return `${namesText}（${matchLabel}）`;
+    }
+    const logicLabel = currentFilterParams.artistFilterMode === "AND" ? "AND" : "OR";
+    return `${namesText}（${logicLabel} / ${matchLabel}）`;
+}
+
 function renderFilterSummary() {
     if (!filterSummaryElement) return;
 
     const typesText = currentFilterParams.songTypes && currentFilterParams.songTypes.length > 0
-        ? currentFilterParams.songTypes.join(" / ")
+        ? currentFilterParams.songTypes.map((t) => SONG_TYPE_LABELS[t] || t).join(" / ")
         : "すべて";
+
+    const characterText = formatCharacterSummary();
 
     const dateText = currentFilterParams.afterDate || currentFilterParams.beforeDate
         ? `${currentFilterParams.afterDate || "指定なし"} 〜 ${currentFilterParams.beforeDate || "指定なし"}`
@@ -302,7 +384,7 @@ function renderFilterSummary() {
 
     const fmtRange = (minVal, maxVal) => {
         if (minVal == null && maxVal == null) return "指定なし";
-        return `${minVal != null ? minVal.toLocaleString() : "0"} 〜 ${maxVal != null ? maxVal.toLocaleString() : "上限なし"}`;
+        return `${minVal != null ? minVal.toLocaleString("ja-JP") : "0"} 〜 ${maxVal != null ? maxVal.toLocaleString("ja-JP") : "上限なし"}`;
     };
 
     const ytViews = fmtRange(currentFilterParams.min_views?.Youtube, currentFilterParams.max_views?.Youtube);
@@ -310,6 +392,7 @@ function renderFilterSummary() {
 
     const items = [
         { label: "曲タイプ", value: typesText },
+        { label: "キャラクター", value: characterText },
         { label: "投稿期間", value: dateText },
         { label: "YouTube 再生数", value: ytViews },
         { label: "ニコニコ 再生数", value: nicoViews },
@@ -508,11 +591,14 @@ async function startPlaylist(params = currentFilterParams) {
     setStatusMessage("VocaDB からプレイリストを取得しています...");
     renderPlaylist();
 
+    const searchParams = cloneFilterParams(params || currentFilterParams);
+    activeFilterParams = searchParams;
+
     try {
         await nativeApi.waitUntilReady();
         if (gen !== playlistGeneration) return;
 
-        const fetched = await fetchPlaylist(params);
+        const fetched = await fetchPlaylist(searchParams);
         if (gen !== playlistGeneration) return;
 
         if (fetched.error != null) {
@@ -640,8 +726,8 @@ async function verifyNextTrack(gen) {
                 track.niconico_views_is_realtime = true;
             }
             if (isPlayable && track.niconico_needs_view_filter) {
-                const minNico = currentFilterParams.min_views?.NicoNicoDouga;
-                const maxNico = currentFilterParams.max_views?.NicoNicoDouga;
+                const minNico = activeFilterParams.min_views?.NicoNicoDouga;
+                const maxNico = activeFilterParams.max_views?.NicoNicoDouga;
                 if (track.niconico_views == null) {
                     isPlayable = false;
                 } else {
@@ -662,6 +748,11 @@ async function verifyNextTrack(gen) {
             return true;
         } else {
             printDebug(`${index}番目の楽曲はYouTubeなので確認不要 / videoId: ${track.youtube_videoId}`);
+            if (track.niconico_needs_view_filter && track.niconico_videoId == null) {
+                playlist.splice(index, 1);
+                counter++;
+                continue;
+            }
             if (track.niconico_videoId != null) {
                 const ok = await waitForNicoRateLimit(gen);
                 if (!ok) return false;
@@ -672,13 +763,33 @@ async function verifyNextTrack(gen) {
                 if (gen !== playlistGeneration) return false;
 
                 const isLinkPlayable = Boolean(res && res.isPlayable);
+                const parsedViews = (res && res.views != null && Number.isFinite(Number(res.views)))
+                    ? Number(res.views)
+                    : null;
                 printDebug(`ニコニコ動画のリンク確認結果: ${isLinkPlayable ? "再生可能" : "再生不可"} / videoId: ${track.niconico_videoId}`);
-                if (!isLinkPlayable) {
+
+                if (track.niconico_needs_view_filter) {
+                    const minNico = activeFilterParams.min_views?.NicoNicoDouga;
+                    const maxNico = activeFilterParams.max_views?.NicoNicoDouga;
+                    let meetsNicoFilter = isLinkPlayable && parsedViews != null;
+                    if (meetsNicoFilter) {
+                        if (minNico != null && parsedViews < minNico) meetsNicoFilter = false;
+                        if (maxNico != null && parsedViews > maxNico) meetsNicoFilter = false;
+                    }
+                    if (!meetsNicoFilter) {
+                        printDebug(`${index}番目の楽曲はニコニコ再生数条件を満たさないため除外 / videoId: ${track.niconico_videoId}`);
+                        playlist.splice(index, 1);
+                        counter++;
+                        continue;
+                    }
+                    track.niconico_views = parsedViews;
+                    track.niconico_views_is_realtime = true;
+                } else if (!isLinkPlayable) {
                     track.niconico_videoId = null;
                     track.niconico_views = null;
                     track.niconico_views_is_realtime = false;
-                } else if (res && res.views != null && Number.isFinite(Number(res.views))) {
-                    track.niconico_views = Number(res.views);
+                } else if (parsedViews != null) {
+                    track.niconico_views = parsedViews;
                     track.niconico_views_is_realtime = true;
                 }
             }
@@ -1147,15 +1258,342 @@ if (confirmDeleteButton && confirmModal) {
     });
 }
 
-// 絞り込み設定モーダル
+// --- 絞り込み設定モーダル ---
+function setFilterError(message) {
+    if (!filterErrorElement) return;
+    if (message) {
+        filterErrorElement.textContent = message;
+        filterErrorElement.hidden = false;
+    } else {
+        filterErrorElement.textContent = "";
+        filterErrorElement.hidden = true;
+    }
+}
+
+function updateFilterModeButtons() {
+    for (const btn of artistFilterModeButtons) {
+        const isActive = btn.dataset.artistFilterMode === draftArtistFilterMode;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+    }
+    for (const btn of artistMatchModeButtons) {
+        const isActive = btn.dataset.artistMatchMode === draftArtistMatchMode;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+    }
+}
+
+function updateCharacterSelectionUI() {
+    const count = draftSelectedArtistIds.size;
+    if (characterSelectedCountElement) {
+        characterSelectedCountElement.textContent = `${count}人選択中`;
+    }
+    if (characterClearButton) {
+        characterClearButton.disabled = count === 0;
+    }
+
+    if (characterGridElement) {
+        const chips = characterGridElement.querySelectorAll(".char-chip");
+        for (const chip of chips) {
+            const id = Number(chip.dataset.voicebankId);
+            const selected = draftSelectedArtistIds.has(id);
+            chip.classList.toggle("selected", selected);
+            chip.setAttribute("aria-pressed", String(selected));
+        }
+    }
+
+    if (kotonohaPairNoteElement) {
+        const hasPair = draftSelectedArtistIds.has(KOTONOHA_AKANE_ID)
+            && draftSelectedArtistIds.has(KOTONOHA_AOI_ID);
+        kotonohaPairNoteElement.hidden = !hasPair;
+    }
+
+    if (characterModeHintElement) {
+        if (count === 0) {
+            characterModeHintElement.textContent = "未選択（すべてのキャラクターが対象）";
+        } else if (count === 1) {
+            const onlyId = Array.from(draftSelectedArtistIds)[0];
+            const name = voicebankNameById.get(onlyId) || `ID:${onlyId}`;
+            characterModeHintElement.textContent = draftArtistMatchMode === "exact"
+                ? `「${name}」のみが歌唱している楽曲`
+                : `「${name}」が参加している楽曲（他キャラとのコラボ含む）`;
+        } else if (draftArtistFilterMode === "AND") {
+            characterModeHintElement.textContent = draftArtistMatchMode === "exact"
+                ? "選択したキャラ全員のみが歌唱している楽曲"
+                : "選択したキャラ全員が参加している楽曲（他キャラ含む）";
+        } else {
+            characterModeHintElement.textContent = draftArtistMatchMode === "exact"
+                ? "選択したキャラのみで構成された楽曲（選択外キャラを除外）"
+                : "選択したいずれかのキャラが参加している楽曲（他キャラ含む）";
+        }
+    }
+}
+
+function filterCharacterChips(queryText) {
+    if (!characterGridElement) return;
+    const normalized = String(queryText || "").trim().toLowerCase();
+    const chips = characterGridElement.querySelectorAll(".char-chip");
+    for (const chip of chips) {
+        const name = (chip.dataset.voicebankName || "").toLowerCase();
+        chip.hidden = Boolean(normalized) && !name.includes(normalized);
+    }
+}
+
+function renderCharacterGrid() {
+    if (!characterGridElement) return;
+    characterGridElement.innerHTML = "";
+
+    for (const vb of voicebankList) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "char-chip";
+        btn.textContent = vb.name;
+        btn.dataset.voicebankId = String(vb.id);
+        btn.dataset.voicebankName = vb.name;
+        btn.setAttribute("aria-pressed", "false");
+        btn.addEventListener("click", () => {
+            if (draftSelectedArtistIds.has(vb.id)) {
+                draftSelectedArtistIds.delete(vb.id);
+            } else {
+                draftSelectedArtistIds.add(vb.id);
+            }
+            updateCharacterSelectionUI();
+        });
+        characterGridElement.appendChild(btn);
+    }
+
+    updateCharacterSelectionUI();
+    if (characterSearchInput) {
+        filterCharacterChips(characterSearchInput.value);
+    }
+}
+
+async function loadVoicebanks() {
+    if (voicebankList.length > 0) return voicebankList;
+    if (!voicebanksLoadPromise) {
+        voicebanksLoadPromise = (async () => {
+            try {
+                await nativeApi.waitUntilReady();
+                const list = await nativeApi.getVoicebanks();
+                if (Array.isArray(list) && list.length > 0) {
+                    voicebankList = list.map((item) => ({
+                        id: Number(item.id),
+                        name: String(item.name),
+                    }));
+                    voicebankNameById.clear();
+                    for (const vb of voicebankList) {
+                        voicebankNameById.set(vb.id, vb.name);
+                    }
+                    renderCharacterGrid();
+                    renderFilterSummary();
+                }
+            } catch (e) {
+                console.error("ボイスバンク一覧の読み込みに失敗しました:", e);
+            } finally {
+                if (voicebankList.length === 0) {
+                    voicebanksLoadPromise = null;
+                }
+            }
+            return voicebankList;
+        })();
+    }
+    return voicebanksLoadPromise;
+}
+
+function syncFilterModalFromParams(params) {
+    const selectedTypes = new Set(params.songTypes || DEFAULT_FILTER_PARAMS.songTypes);
+    for (const cb of songTypeCheckboxes) {
+        cb.checked = selectedTypes.has(cb.value);
+    }
+
+    draftSelectedArtistIds = new Set(Array.isArray(params.artistId) ? params.artistId : []);
+    draftArtistFilterMode = params.artistFilterMode === "AND" ? "AND" : "OR";
+    draftArtistMatchMode = params.artistMatchMode === "exact" ? "exact" : "partial";
+
+    if (filterAfterDateInput) filterAfterDateInput.value = params.afterDate || "";
+    if (filterBeforeDateInput) filterBeforeDateInput.value = params.beforeDate || "";
+    if (filterYtMinInput) filterYtMinInput.value = params.min_views?.Youtube != null ? String(params.min_views.Youtube) : "";
+    if (filterYtMaxInput) filterYtMaxInput.value = params.max_views?.Youtube != null ? String(params.max_views.Youtube) : "";
+    if (filterNicoMinInput) filterNicoMinInput.value = params.min_views?.NicoNicoDouga != null ? String(params.min_views.NicoNicoDouga) : "";
+    if (filterNicoMaxInput) filterNicoMaxInput.value = params.max_views?.NicoNicoDouga != null ? String(params.max_views.NicoNicoDouga) : "";
+    if (characterSearchInput) characterSearchInput.value = "";
+
+    setFilterError(null);
+    updateFilterModeButtons();
+    updateCharacterSelectionUI();
+    filterCharacterChips("");
+}
+
+async function openFilterModal() {
+    if (!filterModal) return;
+    syncFilterModalFromParams(currentFilterParams);
+    filterModal.hidden = false;
+    if (voicebankList.length === 0) {
+        await loadVoicebanks();
+        updateCharacterSelectionUI();
+    }
+}
+
+function closeFilterModal() {
+    if (!filterModal) return;
+    setFilterError(null);
+    filterModal.hidden = true;
+}
+
+function parseOptionalNonNegativeInt(inputEl, label) {
+    if (!inputEl) return { ok: true, value: null };
+    const raw = String(inputEl.value ?? "").trim();
+    if (!raw) return { ok: true, value: null };
+    if (!/^\d+$/.test(raw)) {
+        return { ok: false, error: `${label}は 0 以上の整数で入力してください。` };
+    }
+    const num = Number(raw);
+    if (!Number.isSafeInteger(num) || num < 0) {
+        return { ok: false, error: `${label}の数値が範囲外です。` };
+    }
+    return { ok: true, value: num };
+}
+
+function applyFilterModal() {
+    setFilterError(null);
+
+    const selectedSongTypes = songTypeCheckboxes
+        .filter((cb) => cb.checked)
+        .map((cb) => cb.value);
+    if (selectedSongTypes.length === 0) {
+        setFilterError("曲タイプを1つ以上選択してください。");
+        return false;
+    }
+
+    const afterDate = filterAfterDateInput?.value?.trim() || null;
+    const beforeDate = filterBeforeDateInput?.value?.trim() || null;
+    if (afterDate && beforeDate && afterDate > beforeDate) {
+        setFilterError("投稿期間の開始日は終了日以前を指定してください。");
+        return false;
+    }
+
+    const ytMin = parseOptionalNonNegativeInt(filterYtMinInput, "YouTube の最低再生数");
+    if (!ytMin.ok) {
+        setFilterError(ytMin.error);
+        return false;
+    }
+    const ytMax = parseOptionalNonNegativeInt(filterYtMaxInput, "YouTube の最高再生数");
+    if (!ytMax.ok) {
+        setFilterError(ytMax.error);
+        return false;
+    }
+    if (ytMin.value != null && ytMax.value != null && ytMin.value > ytMax.value) {
+        setFilterError("YouTube の最低再生数は最高再生数以下を指定してください。");
+        return false;
+    }
+
+    const nicoMin = parseOptionalNonNegativeInt(filterNicoMinInput, "ニコニコ動画の最低再生数");
+    if (!nicoMin.ok) {
+        setFilterError(nicoMin.error);
+        return false;
+    }
+    const nicoMax = parseOptionalNonNegativeInt(filterNicoMaxInput, "ニコニコ動画の最高再生数");
+    if (!nicoMax.ok) {
+        setFilterError(nicoMax.error);
+        return false;
+    }
+    if (nicoMin.value != null && nicoMax.value != null && nicoMin.value > nicoMax.value) {
+        setFilterError("ニコニコ動画の最低再生数は最高再生数以下を指定してください。");
+        return false;
+    }
+
+    // CSV 順を保って artistId 配列を構築
+    const orderedArtistIds = voicebankList.length > 0
+        ? voicebankList.filter((vb) => draftSelectedArtistIds.has(vb.id)).map((vb) => vb.id)
+        : Array.from(draftSelectedArtistIds);
+
+    currentFilterParams = {
+        ...currentFilterParams,
+        songTypes: selectedSongTypes,
+        artistId: orderedArtistIds.length > 0 ? orderedArtistIds : null,
+        artistFilterMode: draftArtistFilterMode,
+        artistMatchMode: draftArtistMatchMode,
+        afterDate,
+        beforeDate,
+        min_views: { Youtube: ytMin.value, NicoNicoDouga: nicoMin.value },
+        max_views: { Youtube: ytMax.value, NicoNicoDouga: nicoMax.value },
+    };
+
+    renderFilterSummary();
+    closeFilterModal();
+    return true;
+}
+
+function resetFilterModalForm() {
+    syncFilterModalFromParams(DEFAULT_FILTER_PARAMS);
+}
+
 if (filterButton && filterModal) {
     filterButton.addEventListener("click", () => {
-        filterModal.hidden = false;
+        openFilterModal();
     });
 }
-if (filterCloseButton && filterModal) {
-    filterCloseButton.addEventListener("click", () => {
-        filterModal.hidden = true;
+if (filterCloseXButton) {
+    filterCloseXButton.addEventListener("click", () => closeFilterModal());
+}
+if (filterCancelButton) {
+    filterCancelButton.addEventListener("click", () => closeFilterModal());
+}
+if (filterApplyButton) {
+    filterApplyButton.addEventListener("click", () => applyFilterModal());
+}
+if (filterResetButton) {
+    filterResetButton.addEventListener("click", () => resetFilterModalForm());
+}
+if (characterClearButton) {
+    characterClearButton.addEventListener("click", () => {
+        draftSelectedArtistIds.clear();
+        updateCharacterSelectionUI();
+    });
+}
+if (dateClearButton) {
+    dateClearButton.addEventListener("click", () => {
+        if (filterAfterDateInput) filterAfterDateInput.value = "";
+        if (filterBeforeDateInput) filterBeforeDateInput.value = "";
+    });
+}
+if (characterSearchInput) {
+    characterSearchInput.addEventListener("input", (event) => {
+        filterCharacterChips(event.target.value);
+    });
+}
+for (const btn of artistFilterModeButtons) {
+    btn.addEventListener("click", () => {
+        const mode = btn.dataset.artistFilterMode;
+        if (mode === "OR" || mode === "AND") {
+            draftArtistFilterMode = mode;
+            updateFilterModeButtons();
+            updateCharacterSelectionUI();
+        }
+    });
+}
+for (const btn of artistMatchModeButtons) {
+    btn.addEventListener("click", () => {
+        const mode = btn.dataset.artistMatchMode;
+        if (mode === "partial" || mode === "exact") {
+            draftArtistMatchMode = mode;
+            updateFilterModeButtons();
+            updateCharacterSelectionUI();
+        }
+    });
+}
+if (filterModal) {
+    filterModal.addEventListener("click", (event) => {
+        if (event.target === filterModal) {
+            closeFilterModal();
+        }
+    });
+}
+if (typeof document !== "undefined" && document.addEventListener) {
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && filterModal && !filterModal.hidden) {
+            closeFilterModal();
+        }
     });
 }
 
@@ -1164,3 +1602,4 @@ renderFilterSummary();
 renderPlaylist();
 updateSeekbarVisual(0, 0);
 updatePlayPauseButtonVisual();
+loadVoicebanks();
