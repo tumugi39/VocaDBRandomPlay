@@ -202,6 +202,17 @@ def _normalize_artist_match_mode(value: str | None) -> str:
     return lower
 
 
+def _normalize_views_filter_mode(value: str | None) -> str:
+    if value is None or value == "":
+        return "OR"
+    if not isinstance(value, str):
+        raise TypeError(f"viewsFilterMode の型が不正です: {type(value).__name__}")
+    upper = value.strip().upper()
+    if upper not in ("OR", "AND"):
+        raise ValueError(f"viewsFilterMode は 'OR' または 'AND' を指定してください: {value!r}")
+    return upper
+
+
 def _normalize_song_types(values: list[str] | None) -> list[str] | None:
     if values is None:
         return None
@@ -226,6 +237,7 @@ class VocaDBSearchParams:
         "beforeDate",
         "min_views",
         "max_views",
+        "viewsFilterMode",
         "excludedTagIds",
         "releaseEventId",
     })
@@ -240,6 +252,7 @@ class VocaDBSearchParams:
         beforeDate: datetime.datetime | datetime.date | str | None = None,
         min_views: dict[str, int | None] | None = None,
         max_views: dict[str, int | None] | None = None,
+        viewsFilterMode: str | None = "OR",
         excludedTagIds: list[int] | None = None,
         releaseEventId: int | None = None,
     ):
@@ -254,6 +267,7 @@ class VocaDBSearchParams:
             beforeDate: 指定日付以前
             min_views: 最小再生数
             max_views: 最大再生数
+            viewsFilterMode: 両プラットフォーム再生数条件の結合方式（'OR' または 'AND'）
             excludedTagIds: 除外するタグID
             releaseEventId: リリースイベントID
         """
@@ -266,6 +280,7 @@ class VocaDBSearchParams:
         self._before_date_is_date_only = _is_date_only(beforeDate)
         self.min_views = _normalize_views_dict(min_views)
         self.max_views = _normalize_views_dict(max_views)
+        self.viewsFilterMode = _normalize_views_filter_mode(viewsFilterMode)
         self.excludedTagIds = _normalize_int_list(excludedTagIds)
         self.releaseEventId = _normalize_optional_int(releaseEventId)
 
@@ -795,6 +810,8 @@ def vocadb_search(
         base_params["pvServices"] = "Youtube"
     elif has_nico_view_filter and not has_yt_view_filter:
         base_params["pvServices"] = "NicoNicoDouga"
+    elif has_yt_view_filter and has_nico_view_filter and search_params.viewsFilterMode == "AND":
+        base_params["pvServices"] = "Youtube"
 
     response_data = {
         "data": [],
@@ -1207,10 +1224,58 @@ def create_music_playlist(
     has_nico_view_filter = _has_view_filter(search_params, "NicoNicoDouga")
     yt_only_view_filter = has_yt_view_filter and not has_nico_view_filter
     nico_only_view_filter = has_nico_view_filter and not has_yt_view_filter
+    both_and_view_filter = (
+        has_yt_view_filter
+        and has_nico_view_filter
+        and search_params.viewsFilterMode == "AND"
+    )
 
     snapshot_cutoff_utc = _get_niconico_snapshot_cutoff_utc()
 
-    if nico_only_view_filter:
+    if both_and_view_filter:
+        # 両プラットフォームAND時は、両方のオリジナルPVを持つ楽曲のみを対象にニコニコ→YouTubeの順で絞り込む
+        dual_pv_songs = [
+            song
+            for song in songs
+            if any(
+                pv.get("service") == "Youtube"
+                and pv.get("disabled") == False
+                and pv.get("pvType") == "Original"
+                and pv.get("pvId")
+                for pv in song.get("pvs", [])
+            )
+            and any(
+                pv.get("service") == "NicoNicoDouga"
+                and pv.get("disabled") == False
+                and pv.get("pvType") == "Original"
+                and pv.get("pvId")
+                for pv in song.get("pvs", [])
+            )
+        ]
+        filtered_niconico_ids = filter_niconico_ids(
+            _collect_pv_ids(dual_pv_songs, "NicoNicoDouga"),
+            nico_min,
+            nico_max,
+        )
+        niconico_playable_views_tmp = {
+            item["id"]: item.get("views")
+            for item in filtered_niconico_ids.get("data", [])
+        }
+        candidate_songs = [
+            song
+            for song in dual_pv_songs
+            if any(
+                pv.get("service") == "NicoNicoDouga" and pv.get("pvId") in niconico_playable_views_tmp
+                for pv in song.get("pvs", [])
+            )
+            or _find_recent_niconico_pv(song, snapshot_cutoff_utc) is not None
+        ]
+        filtered_youtube_ids = filter_youtube_ids(
+            _collect_pv_ids(candidate_songs, "Youtube"),
+            yt_min,
+            yt_max,
+        )
+    elif nico_only_view_filter:
         # ニコニコ動画のみ再生数絞り込みがある場合、先にニコニコ条件を満たす楽曲へ絞ってからYouTubeを確認する
         filtered_niconico_ids = filter_niconico_ids(
             _collect_pv_ids(songs, "NicoNicoDouga"),
@@ -1315,6 +1380,56 @@ def create_music_playlist(
         niconico_pv = next((pv for pv in pvs if pv.get("service") == "NicoNicoDouga" and pv.get("pvId") in niconico_playable_views), None)
         not_embedded_youtube = next((pv for pv in pvs if pv.get("service") == "Youtube" and pv.get("pvId") in youtube_not_embedded_views), None)
         recent_niconico_pv = _find_recent_niconico_pv(song, snapshot_cutoff_utc) if niconico_pv is None else None
+
+        if both_and_view_filter:
+            matching_not_embedded_youtube = (
+                not_embedded_youtube
+                if (
+                    not_embedded_youtube is not None
+                    and _matches_view_range(
+                        youtube_not_embedded_views.get(not_embedded_youtube["pvId"]),
+                        yt_min,
+                        yt_max,
+                    )
+                )
+                else None
+            )
+            if (youtube_pv is None and matching_not_embedded_youtube is None) or (
+                niconico_pv is None and recent_niconico_pv is None
+            ):
+                continue
+
+            if youtube_pv is not None:
+                append_data = {
+                    "songId": song.get("id"),
+                    "songType": song.get("songType"),
+                    "musicName": song.get("name", "（不明のタイトル）"),
+                    "artistName": song.get("artistString", "（不明のアーティスト）"),
+                    "service": "Youtube",
+                    "youtube_videoId": youtube_pv["pvId"],
+                    "youtube_views": youtube_playable_views[youtube_pv["pvId"]],
+                    "niconico_videoId": niconico_pv["pvId"] if niconico_pv is not None else recent_niconico_pv["pvId"],
+                    "niconico_views": niconico_playable_views[niconico_pv["pvId"]] if niconico_pv is not None else None,
+                    "niconico_views_is_realtime": False,
+                    "niconico_needs_view_filter": niconico_pv is None,
+                }
+                playlist["data"].append(append_data)
+            elif matching_not_embedded_youtube is not None:
+                append_data = {
+                    "songId": song.get("id"),
+                    "songType": song.get("songType"),
+                    "musicName": song.get("name", "（不明のタイトル）"),
+                    "artistName": song.get("artistString", "（不明のアーティスト）"),
+                    "service": "NicoNicoDouga",
+                    "youtube_videoId": matching_not_embedded_youtube["pvId"],
+                    "youtube_views": youtube_not_embedded_views[matching_not_embedded_youtube["pvId"]],
+                    "niconico_videoId": niconico_pv["pvId"] if niconico_pv is not None else recent_niconico_pv["pvId"],
+                    "niconico_views": niconico_playable_views[niconico_pv["pvId"]] if niconico_pv is not None else None,
+                    "niconico_views_is_realtime": False,
+                    "niconico_needs_view_filter": niconico_pv is None,
+                }
+                playlist["data"].append(append_data)
+            continue
 
         if nico_only_view_filter:
             if niconico_pv is None and recent_niconico_pv is None:

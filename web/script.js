@@ -38,6 +38,24 @@ const nativeApi = {
         }
         return Promise.resolve(false);
     },
+    getNicoStartupState() {
+        if (this.isAvailable() && window.pywebview.api.get_nico_startup_state) {
+            return window.pywebview.api.get_nico_startup_state();
+        }
+        return Promise.resolve("idle");
+    },
+    armNicoManualStart() {
+        if (this.isAvailable() && window.pywebview.api.arm_nico_manual_start) {
+            return window.pywebview.api.arm_nico_manual_start();
+        }
+        return Promise.resolve(false);
+    },
+    prepareNicoPlayback() {
+        if (this.isAvailable() && window.pywebview.api.prepare_nico_playback) {
+            return window.pywebview.api.prepare_nico_playback();
+        }
+        return Promise.resolve(false);
+    },
     nicoPlay() {
         if (this.isAvailable() && window.pywebview.api.nico_play) {
             return window.pywebview.api.nico_play();
@@ -99,6 +117,9 @@ let currentCheckPromise = null; // トラック確認の直列実行用
 let lastNicoCheckTime = 0; // ニコニコ動画APIの連続アクセス間隔制御用
 let isAdvancing = false; // nextSong() の多重実行防止用
 let nicoClickTimerId = null; // ニコニコ再生クリック用 setTimeout ハンドル
+let nicoManualFallbackTimerId = null; // ニコニコ手動再生移行用 setTimeout ハンドル
+let isNicoAwaitingManualStart = false; // タイムアウト後の手動再生開始待機中フラグ
+let currentNicoFrame = null; // 現在表示中のニコニコ隔離 iframe
 let currentPlayToken = 0; // 曲切替トークン（古い iframe load / setTimeout / ポーリングの抑止用）
 
 let seekbarTimerId = null;
@@ -119,6 +140,7 @@ const DEFAULT_FILTER_PARAMS = {
     beforeDate: null,
     min_views: { Youtube: null, NicoNicoDouga: null },
     max_views: { Youtube: null, NicoNicoDouga: null },
+    viewsFilterMode: "OR",
     excludedTagIds: null,
     releaseEventId: null,
 };
@@ -139,6 +161,7 @@ function cloneFilterParams(src = DEFAULT_FILTER_PARAMS) {
             Youtube: src.max_views?.Youtube ?? null,
             NicoNicoDouga: src.max_views?.NicoNicoDouga ?? null,
         },
+        viewsFilterMode: src.viewsFilterMode === "AND" ? "AND" : "OR",
         excludedTagIds: Array.isArray(src.excludedTagIds) ? [...src.excludedTagIds] : null,
         releaseEventId: src.releaseEventId ?? null,
     };
@@ -154,6 +177,7 @@ let voicebanksLoadPromise = null;
 let draftSelectedArtistIds = new Set();
 let draftArtistFilterMode = "OR";
 let draftArtistMatchMode = "partial";
+let draftViewsFilterMode = "OR";
 
 // --- DOM 要素参照 ---
 const idlePanel = document.getElementById("idle-panel");
@@ -173,6 +197,9 @@ const seekBar = document.getElementById("seek-bar");
 const timeCurrentElement = document.getElementById("time-current");
 const timeDurationElement = document.getElementById("time-duration");
 const playerShield = document.getElementById("player-interaction-shield");
+const nicoLoadBanner = document.getElementById("nico-load-banner");
+const nicoLoadText = document.getElementById("nico-load-text");
+const nicoRetryButton = document.getElementById("nico-retry-button");
 
 const songTitleElement = document.getElementById("song-title");
 const songArtistElement = document.getElementById("song-artist");
@@ -217,6 +244,8 @@ const filterYtMinInput = document.getElementById("filter-yt-min");
 const filterYtMaxInput = document.getElementById("filter-yt-max");
 const filterNicoMinInput = document.getElementById("filter-nico-min");
 const filterNicoMaxInput = document.getElementById("filter-nico-max");
+const viewsFilterModeButtons = Array.from(document.querySelectorAll("[data-views-filter-mode]"));
+const viewsModeHintElement = document.getElementById("views-mode-hint");
 const filterResetButton = document.getElementById("filter-reset-button");
 const filterCancelButton = document.getElementById("filter-cancel-button");
 const filterApplyButton = document.getElementById("filter-apply-button");
@@ -387,6 +416,8 @@ function renderFilterSummary() {
         return `${minVal != null ? minVal.toLocaleString("ja-JP") : "0"} 〜 ${maxVal != null ? maxVal.toLocaleString("ja-JP") : "上限なし"}`;
     };
 
+    const hasYtViews = currentFilterParams.min_views?.Youtube != null || currentFilterParams.max_views?.Youtube != null;
+    const hasNicoViews = currentFilterParams.min_views?.NicoNicoDouga != null || currentFilterParams.max_views?.NicoNicoDouga != null;
     const ytViews = fmtRange(currentFilterParams.min_views?.Youtube, currentFilterParams.max_views?.Youtube);
     const nicoViews = fmtRange(currentFilterParams.min_views?.NicoNicoDouga, currentFilterParams.max_views?.NicoNicoDouga);
 
@@ -397,6 +428,12 @@ function renderFilterSummary() {
         { label: "YouTube 再生数", value: ytViews },
         { label: "ニコニコ 再生数", value: nicoViews },
     ];
+    if (hasYtViews && hasNicoViews) {
+        items.push({
+            label: "再生数条件",
+            value: currentFilterParams.viewsFilterMode === "AND" ? "AND（両方）" : "OR（いずれか）",
+        });
+    }
 
     filterSummaryElement.innerHTML = "";
     for (const item of items) {
@@ -514,6 +551,101 @@ function clearNicoClickTimer() {
         clearTimeout(nicoClickTimerId);
         nicoClickTimerId = null;
     }
+    if (nicoManualFallbackTimerId !== null) {
+        clearTimeout(nicoManualFallbackTimerId);
+        nicoManualFallbackTimerId = null;
+    }
+}
+
+function showNicoLoadingBanner() {
+    if (nicoLoadBanner) {
+        nicoLoadBanner.classList.remove("manual");
+        nicoLoadBanner.hidden = false;
+    }
+    if (nicoLoadText) {
+        nicoLoadText.textContent = "ニコニコ動画を読み込んでいます...";
+    }
+    if (nicoRetryButton) {
+        nicoRetryButton.hidden = true;
+    }
+}
+
+function exitNicoStartupUI() {
+    isNicoAwaitingManualStart = false;
+    if (playerShield && playerShield.style) {
+        playerShield.style.pointerEvents = "auto";
+    }
+    if (nicoLoadBanner) {
+        nicoLoadBanner.classList.remove("manual");
+        nicoLoadBanner.hidden = true;
+    }
+    if (nicoRetryButton) {
+        nicoRetryButton.hidden = true;
+    }
+}
+
+async function enterNicoManualStartMode(playToken) {
+    nicoManualFallbackTimerId = null;
+    if (playToken !== currentPlayToken) return;
+
+    clearNicoClickTimer();
+
+    const started = await nativeApi.isNicoPlaying();
+    if (playToken !== currentPlayToken) return;
+    if (started) {
+        exitNicoStartupUI();
+        return;
+    }
+
+    await nativeApi.armNicoManualStart();
+    if (playToken !== currentPlayToken) return;
+
+    isNicoAwaitingManualStart = true;
+    if (playerShield && playerShield.style) {
+        playerShield.style.pointerEvents = "none";
+    }
+    if (nicoLoadBanner) {
+        nicoLoadBanner.classList.add("manual");
+        nicoLoadBanner.hidden = false;
+    }
+    if (nicoLoadText) {
+        nicoLoadText.textContent = "読み込みに時間がかかっています。動画内の再生ボタンをクリックするか、下の再生ボタンから手動で再生してください。";
+    }
+    if (nicoRetryButton) {
+        nicoRetryButton.hidden = false;
+    }
+    isPaused = true;
+    updatePlayPauseButtonVisual();
+}
+
+async function sendNicoCenterClick(isRetry = false) {
+    if (!nativeApi.isAvailable()) {
+        console.error("pywebview APIが利用できません");
+        return null;
+    }
+    const frame = currentNicoFrame || document.getElementById("nico-container")?.querySelector?.("iframe");
+    if (!frame || typeof frame.getBoundingClientRect !== "function") {
+        return null;
+    }
+    const rect = frame.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) {
+        return null;
+    }
+    const cssX = rect.left + rect.width / 2;
+    const cssY = rect.top + rect.height / 2;
+    let res = null;
+    if (playerShield && playerShield.style) playerShield.style.pointerEvents = "none";
+    try {
+        res = await nativeApi.triggerNicoClick(cssX, cssY, isRetry);
+    } finally {
+        if (playerShield && playerShield.style) {
+            playerShield.style.pointerEvents = isNicoAwaitingManualStart ? "none" : "auto";
+        }
+    }
+    if (res && !res.ok && !res.already_playing) {
+        console.error("ニコニコ動画クリック失敗:", res.reason);
+    }
+    return res;
 }
 
 function stopSeekbarPolling() {
@@ -554,6 +686,8 @@ function startSeekbarPolling(playToken) {
                 if (state) {
                     if (state.status === "playing") {
                         isPaused = false;
+                        clearNicoClickTimer();
+                        exitNicoStartupUI();
                     } else if (state.status === "paused") {
                         isPaused = true;
                     }
@@ -641,6 +775,8 @@ function clearPlaylist() {
     currentPlayToken++;
     clearNicoClickTimer();
     stopSeekbarPolling();
+    currentNicoFrame = null;
+    exitNicoStartupUI();
     pendingYouTubeId = null;
     isSeeking = false;
     isAdvancing = false;
@@ -860,12 +996,13 @@ function playCurrentSong() {
     clearNicoClickTimer();
     stopSeekbarPolling();
     const playToken = ++currentPlayToken;
+    currentNicoFrame = null;
+    exitNicoStartupUI();
     pendingYouTubeId = null;
     isSeeking = false;
 
-    nativeApi.onPlayCurrentSong();
-
     if (currentIndex >= playlist.length) {
+        nativeApi.onPlayCurrentSong();
         printDebug("プレイリスト終了！");
         isPlaying = false;
         isPaused = false;
@@ -895,12 +1032,14 @@ function playCurrentSong() {
     updateSeekbarVisual(0, 0);
 
     if (song.service === "Youtube") {
+        nativeApi.onPlayCurrentSong();
         if (youtubeContainer) youtubeContainer.hidden = false;
         playYouTube(song.youtube_videoId);
     } else if (song.service === "NicoNicoDouga") {
         if (nicoContainer) nicoContainer.hidden = false;
         playNicoNico(song.niconico_videoId, playToken);
     } else {
+        nativeApi.onPlayCurrentSong();
         console.error("未対応のサービス:", song.service);
         nextSong();
         return;
@@ -958,6 +1097,12 @@ async function togglePlayPause() {
         }
         updatePlayPauseButtonVisual();
     } else if (song.service === "NicoNicoDouga") {
+        const started = await nativeApi.isNicoPlaying();
+        if (!started) {
+            await nativeApi.armNicoManualStart();
+            await sendNicoCenterClick(true);
+            return;
+        }
         if (isPaused) {
             const ok = await nativeApi.nicoPlay();
             if (ok) isPaused = false;
@@ -1053,18 +1198,24 @@ function playYouTube(videoId) {
     }
 }
 
-// --- ニコニコ動画再生（隔離 iframe + CDP クリック + リトライ） ---
-const NICO_INITIAL_CLICK_DELAY_MS = 1000;
-const NICO_RETRY_INTERVAL_MS = 2000;
-const NICO_MAX_CLICK_ATTEMPTS = 3;
-const NICO_FINAL_WAIT_MS = 2500;
+// --- ニコニコ動画再生（隔離 iframe + CDP クリック + リトライ + 手動開始移行） ---
+const NICO_INITIAL_CLICK_DELAY_MS = 1500;
+const NICO_RETRY_DELAYS_MS = [4000, 6000, 8000];
+const NICO_LOADING_RECHECK_MS = 3000;
+const NICO_MANUAL_FALLBACK_TIMEOUT_MS = 30000;
 
-function playNicoNico(videoId, playToken) {
+async function playNicoNico(videoId, playToken) {
     clearNicoClickTimer();
+    exitNicoStartupUI();
     const container = document.getElementById("nico-container");
     if (!container) return;
 
     container.innerHTML = "";
+    showNicoLoadingBanner();
+
+    // iframe 挿入前に監視を準備し、初回クリック前の自動再生開始も取りこぼさないようにする
+    await nativeApi.prepareNicoPlayback();
+    if (playToken !== currentPlayToken) return;
 
     const containerRect = container.getBoundingClientRect();
     const embedW = Math.max(320, Math.round(containerRect.width || 640));
@@ -1106,9 +1257,23 @@ function playNicoNico(videoId, playToken) {
         </html>
     `;
 
+    currentNicoFrame = sandboxFrame;
+
+    const scheduleManualFallback = () => {
+        if (nicoManualFallbackTimerId !== null) {
+            clearTimeout(nicoManualFallbackTimerId);
+        }
+        nicoManualFallbackTimerId = setTimeout(() => {
+            enterNicoManualStartMode(playToken);
+        }, NICO_MANUAL_FALLBACK_TIMEOUT_MS);
+    };
+
+    // iframe の load 自体が極端に遅い場合も手動再生開始へフォールバックできるようにする
+    scheduleManualFallback();
+
     const attemptNicoClick = async (attempt) => {
         nicoClickTimerId = null;
-        if (playToken !== currentPlayToken) return;
+        if (playToken !== currentPlayToken || isNicoAwaitingManualStart) return;
 
         if (!nativeApi.isAvailable()) {
             console.error("pywebview APIが利用できません");
@@ -1116,51 +1281,52 @@ function playNicoNico(videoId, playToken) {
         }
 
         const isRetry = attempt > 1;
-        if (isRetry) {
-            const started = await nativeApi.isNicoPlaying();
-            if (playToken !== currentPlayToken || started) return;
+        const startupState = await nativeApi.getNicoStartupState();
+        if (playToken !== currentPlayToken || isNicoAwaitingManualStart) return;
+        if (startupState === "playing") {
+            clearNicoClickTimer();
+            exitNicoStartupUI();
+            return;
+        }
+        if (startupState === "loading") {
+            // MediaSession が読み込み中なら盲目的なクリックを行わず待機する
+            nicoClickTimerId = setTimeout(() => {
+                attemptNicoClick(attempt);
+            }, NICO_LOADING_RECHECK_MS);
+            return;
+        }
+        if (startupState === "paused") {
+            await nativeApi.nicoPlay();
+            if (playToken !== currentPlayToken || isNicoAwaitingManualStart) return;
+            nicoClickTimerId = setTimeout(() => {
+                attemptNicoClick(attempt);
+            }, NICO_LOADING_RECHECK_MS);
+            return;
         }
 
-        const rect = sandboxFrame.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-            const cssX = rect.left + rect.width / 2;
-            const cssY = rect.top + rect.height / 2;
-            let res = null;
-            // CDP クリックの瞬間だけシールドを透過させ、直後に必ず戻す
-            if (playerShield) playerShield.style.pointerEvents = "none";
-            try {
-                res = await nativeApi.triggerNicoClick(cssX, cssY, isRetry);
-            } finally {
-                if (playerShield) playerShield.style.pointerEvents = "auto";
-            }
-            if (playToken !== currentPlayToken) return;
-            if (res && res.already_playing) return;
-            if (res && !res.ok) {
-                console.error("ニコニコ動画クリック失敗:", res.reason);
-            }
+        const res = await sendNicoCenterClick(isRetry);
+        if (playToken !== currentPlayToken || isNicoAwaitingManualStart) return;
+        if (res && res.already_playing) {
+            clearNicoClickTimer();
+            exitNicoStartupUI();
+            return;
         }
 
-        if (playToken !== currentPlayToken) return;
-
-        if (attempt < NICO_MAX_CLICK_ATTEMPTS) {
+        const retryDelay = NICO_RETRY_DELAYS_MS[attempt - 1];
+        if (retryDelay != null) {
             nicoClickTimerId = setTimeout(() => {
                 attemptNicoClick(attempt + 1);
-            }, NICO_RETRY_INTERVAL_MS);
-        } else {
-            nicoClickTimerId = setTimeout(async () => {
-                nicoClickTimerId = null;
-                if (playToken !== currentPlayToken) return;
-                const started = await nativeApi.isNicoPlaying();
-                if (playToken !== currentPlayToken || started) return;
-                console.warn("ニコニコ動画の再生開始を確認できなかったためスキップします");
-                nextSong();
-            }, NICO_FINAL_WAIT_MS);
+            }, retryDelay);
         }
     };
 
     sandboxFrame.addEventListener("load", () => {
         if (playToken !== currentPlayToken) return;
-        clearNicoClickTimer();
+        if (nicoClickTimerId !== null) {
+            clearTimeout(nicoClickTimerId);
+            nicoClickTimerId = null;
+        }
+        scheduleManualFallback();
         nicoClickTimerId = setTimeout(() => {
             attemptNicoClick(1);
         }, NICO_INITIAL_CLICK_DELAY_MS);
@@ -1223,6 +1389,12 @@ if (openNicoButton) {
 if (openVocadbButton) {
     openVocadbButton.addEventListener("click", () => openVocaDB());
 }
+if (nicoRetryButton) {
+    nicoRetryButton.addEventListener("click", async () => {
+        await nativeApi.armNicoManualStart();
+        await sendNicoCenterClick(true);
+    });
+}
 if (seekBar) {
     seekBar.addEventListener("input", (event) => {
         isSeeking = true;
@@ -1280,6 +1452,29 @@ function updateFilterModeButtons() {
         const isActive = btn.dataset.artistMatchMode === draftArtistMatchMode;
         btn.classList.toggle("active", isActive);
         btn.setAttribute("aria-pressed", String(isActive));
+    }
+    for (const btn of viewsFilterModeButtons) {
+        const isActive = btn.dataset.viewsFilterMode === draftViewsFilterMode;
+        btn.classList.toggle("active", isActive);
+        btn.setAttribute("aria-pressed", String(isActive));
+    }
+}
+
+function updateViewsModeUI() {
+    if (!viewsModeHintElement) return;
+    const hasYt = Boolean(filterYtMinInput?.value?.trim() || filterYtMaxInput?.value?.trim());
+    const hasNico = Boolean(filterNicoMinInput?.value?.trim() || filterNicoMaxInput?.value?.trim());
+
+    if (!hasYt && !hasNico) {
+        viewsModeHintElement.textContent = "未指定（再生数による絞り込みなし）";
+    } else if (hasYt && !hasNico) {
+        viewsModeHintElement.textContent = "YouTube の再生数条件を満たす楽曲のみを対象にします";
+    } else if (!hasYt && hasNico) {
+        viewsModeHintElement.textContent = "ニコニコ動画の再生数条件を満たす楽曲のみを対象にします";
+    } else if (draftViewsFilterMode === "AND") {
+        viewsModeHintElement.textContent = "YouTube・ニコニコ動画の両方が条件を満たす楽曲のみを対象にします";
+    } else {
+        viewsModeHintElement.textContent = "YouTube または ニコニコ動画のいずれかが条件を満たす楽曲を対象にします";
     }
 }
 
@@ -1409,6 +1604,7 @@ function syncFilterModalFromParams(params) {
     draftSelectedArtistIds = new Set(Array.isArray(params.artistId) ? params.artistId : []);
     draftArtistFilterMode = params.artistFilterMode === "AND" ? "AND" : "OR";
     draftArtistMatchMode = params.artistMatchMode === "exact" ? "exact" : "partial";
+    draftViewsFilterMode = params.viewsFilterMode === "AND" ? "AND" : "OR";
 
     if (filterAfterDateInput) filterAfterDateInput.value = params.afterDate || "";
     if (filterBeforeDateInput) filterBeforeDateInput.value = params.beforeDate || "";
@@ -1421,6 +1617,7 @@ function syncFilterModalFromParams(params) {
     setFilterError(null);
     updateFilterModeButtons();
     updateCharacterSelectionUI();
+    updateViewsModeUI();
     filterCharacterChips("");
 }
 
@@ -1517,6 +1714,7 @@ function applyFilterModal() {
         beforeDate,
         min_views: { Youtube: ytMin.value, NicoNicoDouga: nicoMin.value },
         max_views: { Youtube: ytMax.value, NicoNicoDouga: nicoMax.value },
+        viewsFilterMode: draftViewsFilterMode,
     };
 
     renderFilterSummary();
@@ -1581,6 +1779,21 @@ for (const btn of artistMatchModeButtons) {
             updateCharacterSelectionUI();
         }
     });
+}
+for (const btn of viewsFilterModeButtons) {
+    btn.addEventListener("click", () => {
+        const mode = btn.dataset.viewsFilterMode;
+        if (mode === "OR" || mode === "AND") {
+            draftViewsFilterMode = mode;
+            updateFilterModeButtons();
+            updateViewsModeUI();
+        }
+    });
+}
+for (const inputEl of [filterYtMinInput, filterYtMaxInput, filterNicoMinInput, filterNicoMaxInput]) {
+    if (inputEl) {
+        inputEl.addEventListener("input", () => updateViewsModeUI());
+    }
 }
 if (filterModal) {
     filterModal.addEventListener("click", (event) => {

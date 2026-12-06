@@ -96,20 +96,24 @@ class PlayerApi:
             raise RuntimeError(result_box["error"])
         return result_box["result"]
 
+    def prepare_nico_playback(self) -> bool:
+        if self._watcher:
+            self._watcher.arm_nico_end_detection(reset=True)
+            return True
+        return False
+
     def trigger_nico_click(self, view_x: float, view_y: float, is_retry: bool = False) -> dict:
         if sys.platform != "win32":
             print("macOSやLinuxではこの機能は準備中です。")
             return {"ok": False, "already_playing": False, "reason": "Windows以外では未対応です"}
 
-        if is_retry and self._watcher and self._watcher.has_nico_started():
-            return {"ok": True, "already_playing": True, "reason": None}
+        if self._watcher:
+            self._watcher.ensure_nico_armed()
+            if self._watcher.has_nico_started():
+                return {"ok": True, "already_playing": True, "reason": None}
 
         x = float(view_x)
         y = float(view_y)
-
-        if not is_retry and self._watcher:
-            # 初回クリック直前に既存 PLAYING セッションをスナップショットし、終了検知を準備する
-            self._watcher.arm_nico_end_detection(reset=True)
 
         try:
             self._call_cdp("Input.dispatchMouseEvent", {
@@ -135,17 +139,23 @@ class PlayerApi:
             })
         except Exception as e:
             print(f"CDP クリック送信に失敗しました: {e}")
-            if not is_retry and self._watcher:
-                self._watcher.disarm_nico_end_detection()
             return {"ok": False, "already_playing": False, "reason": str(e)}
 
-        if is_retry and self._watcher:
+        if self._watcher:
             self._watcher.arm_nico_end_detection(reset=False)
 
         return {"ok": True, "already_playing": False, "reason": None}
 
     def is_nico_playing(self) -> bool:
         return bool(self._watcher and self._watcher.has_nico_started())
+
+    def get_nico_startup_state(self) -> str:
+        if not self._watcher:
+            return "idle"
+        return self._watcher.get_nico_startup_state()
+
+    def arm_nico_manual_start(self) -> bool:
+        return bool(self._watcher and self._watcher.ensure_nico_armed())
 
     def nico_play(self) -> bool:
         return bool(self._watcher and self._watcher.play_nico())
@@ -211,16 +221,21 @@ class MediaSessionWatcher:
         self.manager = None
         self.sessions_token = None
         self._bound_sessions: list[tuple[object, object]] = []
-        self._allowed_app_ids: set[str] = {
+        allowed_ids: set[str] = {
             os.path.basename(sys.executable).lower(),
+            os.path.basename(getattr(sys, "_base_executable", "") or "").lower(),
             "msedgewebview2.exe",
         }
+        if not getattr(sys, "frozen", False):
+            allowed_ids.update({"python.exe", "pythonw.exe"})
+        self._allowed_app_ids: set[str] = {x for x in allowed_ids if x}
 
         # ニコニコ終了検知用の状態（self.loop 上でのみ読み書きする）
         self.nico_click_triggered = False
         self.nico_has_played = False
         self._locked_session = None
-        self._preexisting_playing_sessions: list = []
+        self._preexisting_playing_sessions: list[tuple[object, float, float]] = []
+        self._preexisting_session_statuses: list[tuple[object, object]] = []
 
     @staticmethod
     def _same_session(a, b) -> bool:
@@ -247,6 +262,33 @@ class MediaSessionWatcher:
             return session.get_playback_info().playback_status
         except Exception:
             return None
+
+    @staticmethod
+    def _get_timeline_snapshot(session) -> tuple[float, float]:
+        try:
+            tl = session.get_timeline_properties()
+            if tl is None:
+                return (0.0, 0.0)
+            end_sec = max(0.0, float(tl.end_time.total_seconds())) if getattr(tl, "end_time", None) is not None else 0.0
+            pos_sec = max(0.0, float(tl.position.total_seconds())) if getattr(tl, "position", None) is not None else 0.0
+            return (end_sec, pos_sec)
+        except Exception:
+            return (0.0, 0.0)
+
+    @staticmethod
+    def _timeline_indicates_new_track(
+        pre_end: float,
+        pre_pos: float,
+        cur_end: float,
+        cur_pos: float,
+    ) -> bool:
+        if cur_end > 0.0 and pre_end > 0.0 and abs(cur_end - pre_end) > 1.0:
+            return True
+        if pre_end == 0.0 and cur_end > 0.0:
+            return True
+        if pre_pos > 2.0 and cur_pos + 2.0 < pre_pos:
+            return True
+        return False
 
     def _get_own_sessions_on_loop(self) -> list:
         if self.manager is None:
@@ -303,6 +345,14 @@ class MediaSessionWatcher:
     def has_nico_started(self) -> bool:
         """クリック後にニコニコ動画が再生開始したかを返す（スレッド安全）"""
         return bool(self._run_on_loop_sync(self._has_started_on_loop, timeout=1.0, default=False))
+
+    def get_nico_startup_state(self) -> str:
+        """ニコニコ動画の再生開始待機中の状態を返す（playing / loading / paused / idle）"""
+        return str(self._run_on_loop_sync(self._get_startup_state_on_loop, timeout=1.0, default="idle"))
+
+    def ensure_nico_armed(self) -> bool:
+        """未監視状態の場合のみ終了検知を準備する（手動再生開始移行用・スレッド安全）"""
+        return bool(self._run_on_loop_sync(self._ensure_armed_on_loop, timeout=1.0, default=False))
 
     def _run_coro_on_loop_sync(self, coro_factory, timeout: float = 2.0, default=False):
         if self.loop is None or self.loop.is_closed():
@@ -415,21 +465,95 @@ class MediaSessionWatcher:
         if reset:
             self.nico_has_played = False
             self._locked_session = None
-            self._preexisting_playing_sessions = [
-                s
+            self._preexisting_session_statuses = [
+                (s, self._get_playback_status(s))
                 for s, _ in self._bound_sessions
-                if self._get_playback_status(s) == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING
+            ]
+            self._preexisting_playing_sessions = [
+                (s, *self._get_timeline_snapshot(s))
+                for s, st in self._preexisting_session_statuses
+                if st == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING
             ]
         self.nico_click_triggered = True
         if not reset:
+            self._prune_preexisting_on_loop([s for s, _ in self._bound_sessions])
             for s, _ in list(self._bound_sessions):
                 self._check_session_state_on_loop(s)
+
+    def _prune_preexisting_on_loop(self, own_sessions: list):
+        if self._preexisting_playing_sessions:
+            kept_playing: list[tuple[object, float, float]] = []
+            for pre_s, pre_end, pre_pos in self._preexisting_playing_sessions:
+                cur_s = next((s for s in own_sessions if self._same_session(s, pre_s)), None)
+                if cur_s is None:
+                    continue
+                if self._get_playback_status(cur_s) != GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING:
+                    continue
+                cur_end, cur_pos = self._get_timeline_snapshot(cur_s)
+                if self._timeline_indicates_new_track(pre_end, pre_pos, cur_end, cur_pos):
+                    continue
+                kept_playing.append((pre_s, pre_end, max(pre_pos, cur_pos)))
+            self._preexisting_playing_sessions = kept_playing
+
+        if self._preexisting_session_statuses:
+            kept_statuses: list[tuple[object, object]] = []
+            for pre_s, pre_st in self._preexisting_session_statuses:
+                cur_s = next((s for s in own_sessions if self._same_session(s, pre_s)), None)
+                if cur_s is None:
+                    continue
+                if self._get_playback_status(cur_s) != pre_st:
+                    continue
+                kept_statuses.append((pre_s, pre_st))
+            self._preexisting_session_statuses = kept_statuses
 
     def _disarm_on_loop(self):
         self.nico_click_triggered = False
         self.nico_has_played = False
         self._locked_session = None
         self._preexisting_playing_sessions = []
+        self._preexisting_session_statuses = []
+
+    def _ensure_armed_on_loop(self) -> bool:
+        if not self.nico_click_triggered:
+            self._arm_on_loop(reset=True)
+        return True
+
+    def _was_same_preexisting_status(self, session, status) -> bool:
+        return any(
+            self._same_session(session, pre_s) and pre_st == status
+            for pre_s, pre_st in self._preexisting_session_statuses
+        )
+
+    def _get_startup_state_on_loop(self) -> str:
+        if self.nico_has_played:
+            return "playing"
+        if not self.nico_click_triggered:
+            return "idle"
+        if self.manager is not None:
+            self._refresh_sessions_on_loop(check_events=True)
+        else:
+            for s, _ in list(self._bound_sessions):
+                self._check_session_state_on_loop(s)
+        if self.nico_has_played:
+            return "playing"
+
+        has_paused = False
+        for s, _ in list(self._bound_sessions):
+            st = self._get_playback_status(s)
+            if st in (
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus.OPENED,
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus.CHANGING,
+            ) and not self._was_same_preexisting_status(s, st):
+                return "loading"
+            if (
+                st == GlobalSystemMediaTransportControlsSessionPlaybackStatus.PAUSED
+                and not self._was_same_preexisting_status(s, st)
+            ):
+                has_paused = True
+
+        if has_paused:
+            return "paused"
+        return "idle"
 
     def _has_started_on_loop(self) -> bool:
         if self.nico_has_played:
@@ -497,6 +621,7 @@ class MediaSessionWatcher:
             else:
                 self._check_session_state_on_loop(matched)
         elif not self.nico_has_played:
+            self._prune_preexisting_on_loop(own_sessions)
             for session in own_sessions:
                 self._check_session_state_on_loop(session)
                 if self.nico_has_played:
@@ -529,10 +654,30 @@ class MediaSessionWatcher:
         status_text = STATUS_MAP.get(status)
 
         if not self.nico_has_played:
-            # クリック前から既に再生中だった別セッション（別WebView2アプリ等）を除外してロックオン
-            if status_text == "再生中" and not any(
-                self._same_session(session, pre) for pre in self._preexisting_playing_sessions
-            ):
+            if status_text != "再生中":
+                # 既存 PLAYING セッションが停止・一時停止等に遷移したら除外対象から外す
+                self._preexisting_playing_sessions = [
+                    entry
+                    for entry in self._preexisting_playing_sessions
+                    if not self._same_session(session, entry[0])
+                ]
+                return
+
+            # 既存 PLAYING セッションでもタイムライン変化があれば新曲再生とみなして除外解除
+            cur_end, cur_pos = self._get_timeline_snapshot(session)
+            still_preexisting = False
+            updated_preexisting: list[tuple[object, float, float]] = []
+            for pre_s, pre_end, pre_pos in self._preexisting_playing_sessions:
+                if self._same_session(session, pre_s):
+                    if self._timeline_indicates_new_track(pre_end, pre_pos, cur_end, cur_pos):
+                        continue
+                    still_preexisting = True
+                    updated_preexisting.append((pre_s, pre_end, max(pre_pos, cur_pos)))
+                else:
+                    updated_preexisting.append((pre_s, pre_end, pre_pos))
+            self._preexisting_playing_sessions = updated_preexisting
+
+            if not still_preexisting:
                 self._locked_session = session
                 self.nico_has_played = True
             return

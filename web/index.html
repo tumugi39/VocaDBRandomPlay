@@ -57,6 +57,12 @@
             <div id="player-interaction-shield" class="player-shield" aria-hidden="true"></div>
           </div>
 
+          <!-- ニコニコ動画の読み込み中・手動再生開始案内バナー -->
+          <div id="nico-load-banner" class="nico-load-banner" hidden>
+            <span id="nico-load-text" class="nico-load-text">ニコニコ動画を読み込んでいます...</span>
+            <button id="nico-retry-button" class="btn btn-secondary btn-sm" type="button" hidden>再生を再試行</button>
+          </div>
+
           <!-- 動画直下の共通コントロールバー -->
           <div id="control-bar" class="control-bar">
             <div class="control-buttons">
@@ -243,7 +249,14 @@
           <div class="filter-section-header">
             <span class="filter-section-title">再生数</span>
           </div>
-          <p class="character-mode-hint">※ 片方のみ指定した場合、そのプラットフォームの条件を満たす楽曲のみを対象にします</p>
+          <div class="mode-group">
+            <span class="mode-label">両プラットフォーム指定時の条件</span>
+            <div class="segmented-control" role="group" aria-label="再生数の複数指定条件">
+              <button class="segment-btn active" type="button" data-views-filter-mode="OR" aria-pressed="true">OR（いずれか）</button>
+              <button class="segment-btn" type="button" data-views-filter-mode="AND" aria-pressed="false">AND（両方）</button>
+            </div>
+          </div>
+          <p id="views-mode-hint" class="character-mode-hint">未指定（再生数による絞り込みなし）</p>
           <div class="views-filter-rows">
             <div class="range-row">
               <span class="platform-label youtube">YouTube</span>

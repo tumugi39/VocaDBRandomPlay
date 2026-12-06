@@ -308,6 +308,34 @@ button:disabled {
   pointer-events: auto;
 }
 
+/* Niconico Loading / Manual-Start Banner */
+.nico-load-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: var(--accent-soft);
+  border-top: 1px solid rgba(57, 197, 187, 0.3);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.nico-load-banner.manual {
+  background: rgba(251, 191, 36, 0.14);
+  border-top-color: rgba(251, 191, 36, 0.35);
+  color: #fde68a;
+}
+
+.nico-load-text {
+  line-height: 1.4;
+}
+
+.nico-load-banner .btn-sm {
+  flex-shrink: 0;
+}
+
 /* Unified Control Bar directly below video */
 .control-bar {
   display: flex;
