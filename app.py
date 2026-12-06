@@ -30,9 +30,10 @@ STATUS_MAP = {
 WINDOW_TITLE = "VocaDB Random Play"
 
 class PlayerApi:
-    def __init__(self):
+    def __init__(self, stop_event: threading.Event | None = None):
         self._window = None
         self._watcher = None
+        self._stop_event = stop_event
 
     def _call_cdp(self, method: str, params: dict, timeout: float = 5.0) -> str:
         native = getattr(self._window, "native", None)
@@ -176,6 +177,8 @@ class PlayerApi:
 
         return playlist
     def check_niconico_playable(self, video_id: str, is_link: bool = False):
+        if self._stop_event is not None and self._stop_event.is_set():
+            return {"isPlayable": False, "reason": "App closing"}
         try:
             return isPlayable_nicovideo_embed_html(video_id, is_link)
         except Exception as e:
@@ -188,9 +191,15 @@ class PlayerApi:
 
 
 class MediaSessionWatcher:
-    def __init__(self, loop: asyncio.AbstractEventLoop, window: webview.Window):
+    def __init__(
+        self,
+        loop: asyncio.AbstractEventLoop,
+        window: webview.Window,
+        stop_event: threading.Event | None = None,
+    ):
         self.loop = loop
         self.window = window
+        self._stop_event = stop_event
         self.manager = None
         self.sessions_token = None
         self._bound_sessions: list[tuple[object, object]] = []
@@ -486,10 +495,19 @@ class MediaSessionWatcher:
                     break
 
     def _trigger_next_song(self):
+        if self._stop_event is not None and self._stop_event.is_set():
+            return
+
+        def _invoke():
+            if self._stop_event is not None and self._stop_event.is_set():
+                return
+            try:
+                self.window.evaluate_js("nextSong()")
+            except Exception:
+                pass
+
         # evaluate_js の戻り値待ちによるデッドロックを防ぐため別スレッドで実行
-        threading.Thread(
-            target=lambda: self.window.evaluate_js("nextSong()"), daemon=True
-        ).start()
+        threading.Thread(target=_invoke, daemon=True).start()
 
     def on_playback_info_changed(self, session, args):
         if self.loop is not None and not self.loop.is_closed():
@@ -522,7 +540,7 @@ class MediaSessionWatcher:
 
 async def main_async(stop_event: threading.Event, api: PlayerApi, window: webview.Window):
     loop = asyncio.get_running_loop()
-    watcher = MediaSessionWatcher(loop, window)
+    watcher = MediaSessionWatcher(loop, window, stop_event)
     api._watcher = watcher
     await watcher.start()
 
@@ -582,6 +600,29 @@ def wait_for_server(url: str, timeout: float = 5.0):
         except Exception:
             time.sleep(0.1)
 
+def install_safe_evaluate_js(window: webview.Window, stop_event: threading.Event):
+    """ウィンドウ閉鎖・WebView2 破棄後の evaluate_js 呼び出しによる ObjectDisposedException を防ぐ"""
+    orig_evaluate_js = window.evaluate_js
+
+    def safe_evaluate_js(*args, **kwargs):
+        if stop_event.is_set():
+            return None
+        native = getattr(window, "native", None)
+        webview_ctrl = getattr(native, "webview", None)
+        if webview_ctrl is None:
+            return None
+        if getattr(webview_ctrl, "IsDisposed", False) or not getattr(webview_ctrl, "IsHandleCreated", True):
+            return None
+        try:
+            return orig_evaluate_js(*args, **kwargs)
+        except Exception:
+            if stop_event.is_set() or getattr(webview_ctrl, "IsDisposed", False):
+                return None
+            raise
+
+    window.evaluate_js = safe_evaluate_js
+
+
 if __name__ == "__main__":
     configure_webview_autoplay()
     port = get_port(54321)
@@ -594,8 +635,8 @@ if __name__ == "__main__":
     wait_for_server(f"http://127.0.0.1:{port}")
 
     # フルスクリーン再生を許可するため fullscreen=True を推奨
-    api = PlayerApi()
     stop_event = threading.Event()
+    api = PlayerApi(stop_event)
     window = webview.create_window(
         WINDOW_TITLE,
         url,
@@ -605,6 +646,15 @@ if __name__ == "__main__":
         js_api=api,
     )
     api._window = window
+    install_safe_evaluate_js(window, stop_event)
+
+    def _on_window_closing():
+        stop_event.set()
+        if api._watcher:
+            api._watcher.disarm_nico_end_detection()
+
+    window.events.closing += _on_window_closing
+    window.events.closed += _on_window_closing
 
     watcher_thread = threading.Thread(target=run_watcher_thread, args=(stop_event, api, window), daemon=True)
     watcher_thread.start()

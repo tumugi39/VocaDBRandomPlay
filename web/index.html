@@ -26,7 +26,12 @@
         </div>
 
         <div class="idle-actions">
-          <button id="play-button" class="btn btn-primary" type="button">▶ 再生</button>
+          <button id="play-button" class="btn btn-primary" type="button">
+            <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/>
+            </svg>
+            再生
+          </button>
           <button id="filter-button" class="btn btn-secondary" type="button">絞り込み設定</button>
         </div>
 
@@ -55,9 +60,24 @@
           <!-- 動画直下の共通コントロールバー -->
           <div id="control-bar" class="control-bar">
             <div class="control-buttons">
-              <button id="prev-button" class="ctrl-btn" type="button" title="前の曲" aria-label="前の曲">⏮</button>
-              <button id="play-pause-button" class="ctrl-btn ctrl-btn-main" type="button" title="再生 / 一時停止" aria-label="再生 / 一時停止">⏸</button>
-              <button id="next-button" class="ctrl-btn" type="button" title="次の曲" aria-label="次の曲">⏭</button>
+              <button id="prev-button" class="ctrl-btn" type="button" title="前の曲" aria-label="前の曲">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M6 6h2v12H6V6zm3.5 6 8.5 6V6l-8.5 6z"/>
+                </svg>
+              </button>
+              <button id="play-pause-button" class="ctrl-btn ctrl-btn-main" type="button" title="再生 / 一時停止" aria-label="再生 / 一時停止">
+                <svg id="icon-play" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" hidden>
+                  <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/>
+                </svg>
+                <svg id="icon-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M6 5h4v14H6V5zm8 0h4v14h-4V5z"/>
+                </svg>
+              </button>
+              <button id="next-button" class="ctrl-btn" type="button" title="次の曲" aria-label="次の曲">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M16 6h2v12h-2V6zM6 18l8.5-6L6 6v12z"/>
+                </svg>
+              </button>
             </div>
             <div class="seek-area">
               <span id="time-current" class="time-label">00:00</span>

@@ -123,6 +123,8 @@ const playButton = document.getElementById("play-button");
 const filterButton = document.getElementById("filter-button");
 const prevButton = document.getElementById("prev-button");
 const playPauseButton = document.getElementById("play-pause-button");
+const iconPlay = document.getElementById("icon-play");
+const iconPause = document.getElementById("icon-pause");
 const nextButton = document.getElementById("next-button");
 const seekBar = document.getElementById("seek-bar");
 const timeCurrentElement = document.getElementById("time-current");
@@ -200,12 +202,27 @@ function updateSeekbarVisual(currentSec, durationSec) {
 
 function updatePlayPauseButtonVisual() {
     if (!playPauseButton) return;
-    if (isPaused || !isPlaying) {
-        playPauseButton.textContent = "▶";
+    const showPlayIcon = isPaused || !isPlaying;
+    if (iconPlay) {
+        if (typeof iconPlay.toggleAttribute === "function") {
+            iconPlay.toggleAttribute("hidden", !showPlayIcon);
+        }
+        if (iconPlay.style) {
+            iconPlay.style.display = showPlayIcon ? "block" : "none";
+        }
+    }
+    if (iconPause) {
+        if (typeof iconPause.toggleAttribute === "function") {
+            iconPause.toggleAttribute("hidden", showPlayIcon);
+        }
+        if (iconPause.style) {
+            iconPause.style.display = showPlayIcon ? "none" : "block";
+        }
+    }
+    if (showPlayIcon) {
         playPauseButton.title = "再生";
         playPauseButton.setAttribute("aria-label", "再生");
     } else {
-        playPauseButton.textContent = "⏸";
         playPauseButton.title = "一時停止";
         playPauseButton.setAttribute("aria-label", "一時停止");
     }

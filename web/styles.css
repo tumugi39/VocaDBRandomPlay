@@ -152,6 +152,13 @@ button:disabled {
   transform: scale(0.98);
 }
 
+.btn-icon {
+  width: 16px;
+  height: 16px;
+  display: block;
+  flex-shrink: 0;
+}
+
 .btn-primary {
   background: var(--accent);
   color: #081c1a;
@@ -331,6 +338,12 @@ button:disabled {
   font-size: 14px;
 }
 
+.ctrl-btn svg {
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
 .ctrl-btn:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--border-strong);
@@ -343,6 +356,11 @@ button:disabled {
   border-color: var(--accent);
   color: #081c1a;
   font-size: 15px;
+}
+
+.ctrl-btn-main svg {
+  width: 20px;
+  height: 20px;
 }
 
 .ctrl-btn-main:hover:not(:disabled) {
