@@ -642,7 +642,7 @@ if __name__ == "__main__":
         url,
         width=1180,
         height=740,
-        min_size=(840, 560),
+        min_size=(900, 600),
         js_api=api,
     )
     api._window = window
