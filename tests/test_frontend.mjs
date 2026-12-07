@@ -110,6 +110,7 @@ function createTestEnv(apiOverrides = {}) {
         get_mylists: async () => [],
         get_filter_presets: async () => [],
         get_api_key_status: async () => ({ ...apiState.keyStatus }),
+        get_app_version: async () => "1.0.0",
         save_youtube_api_key: async (key) => {
             apiState.savedKeys.push(key);
             apiState.keyStatus = {
@@ -242,6 +243,7 @@ async function runTests() {
         assert.equal(warnDot.hidden, false);
         assert.equal(banner.hidden, false);
         assert.equal(playBtn.disabled, true);
+        assert.equal(getEl("settings-app-version").textContent, "v1.0.0");
 
         // 未設定状態で startPlaylist を呼んでも get_new_playlist は呼ばれず設定モーダルが開く
         await vm.runInContext("startPlaylist()", context);
@@ -263,6 +265,7 @@ async function runTests() {
         assert.equal(warnDot.hidden, false);
         assert.equal(banner.hidden, false);
         assert.equal(playBtn.disabled, true);
+        assert.equal(getEl("settings-app-version").textContent, "v1.0.0");
 
         // プレイリスト取得中ロック時は設定ボタン無効・解除後も未設定なら再生ボタン無効のまま
         vm.runInContext("setPlaylistLoadingState(true)", context);

@@ -1664,6 +1664,25 @@ button:disabled {
   line-height: 1.4;
 }
 
+.settings-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.settings-version-label {
+  color: var(--text-muted);
+}
+
+.settings-version-value {
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-weight: 600;
+}
+
 /* Scrollbar */
 ::-webkit-scrollbar {
   width: 8px;

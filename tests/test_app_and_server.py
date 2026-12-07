@@ -272,6 +272,17 @@ class TestAppCrossPlatformAndSecurity(unittest.TestCase):
         with patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
             app_mod.configure_console_encoding()
 
+    def test_app_version_consistency(self):
+        import re
+        import version
+        import vocadb_api
+
+        self.assertRegex(version.APP_VERSION, r"^\d+\.\d+\.\d+$")
+        app_mod, _ = self._import_app_with_stubs(platform_name="win32", include_winrt=True)
+        api = app_mod.PlayerApi()
+        self.assertEqual(api.get_app_version(), version.APP_VERSION)
+        self.assertIn(version.APP_VERSION, vocadb_api.HEADERS["User-Agent"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,7 @@ from server import run_server
 from mylist_store import MylistStore
 from filter_preset_store import FilterPresetStore
 from settings_store import SettingsStore
+from version import APP_VERSION
 from vocadb_api import (
     VocaDBSearchParams,
     create_music_playlist,
@@ -284,6 +285,9 @@ class PlayerApi:
 
     def clear_youtube_api_key(self) -> dict:
         return self._settings_store.set_youtube_api_key(None)
+
+    def get_app_version(self) -> str:
+        return APP_VERSION
 
     def get_new_playlist(self, params: dict | None = None):
         safe_print("プレイリスト取得開始 params:", params)

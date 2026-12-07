@@ -101,6 +101,12 @@ const nativeApi = {
         }
         return Promise.resolve({ ok: false, error: "設定APIが利用できません" });
     },
+    getAppVersion() {
+        if (this.isAvailable() && window.pywebview.api.get_app_version) {
+            return window.pywebview.api.get_app_version();
+        }
+        return Promise.resolve("");
+    },
     getNewPlaylist(params) {
         return window.pywebview.api.get_new_playlist(params);
     },
@@ -317,6 +323,7 @@ const openSettingsButton = document.getElementById("open-settings-button");
 const settingsWarnDot = document.getElementById("settings-warn-dot");
 const apiKeyRequiredBanner = document.getElementById("api-key-required-banner");
 const openSettingsFromBannerButton = document.getElementById("open-settings-from-banner");
+const settingsAppVersionElement = document.getElementById("settings-app-version");
 
 const settingsModal = document.getElementById("settings-modal");
 const settingsCloseX = document.getElementById("settings-close-x");
@@ -3008,6 +3015,21 @@ async function loadApiKeyStatus() {
     }
 }
 
+async function loadAppVersion() {
+    try {
+        await nativeApi.waitUntilReady();
+        const version = await nativeApi.getAppVersion();
+        if (settingsAppVersionElement) {
+            const clean = String(version || "").trim();
+            settingsAppVersionElement.textContent = clean ? `v${clean}` : "-";
+        }
+        return version;
+    } catch (e) {
+        console.error("アプリバージョンの取得に失敗しました:", e);
+        return "";
+    }
+}
+
 async function openSettingsModal() {
     if (!settingsModal || isLoadingPlaylist) return;
     setSettingsError(null);
@@ -3090,3 +3112,4 @@ loadVoicebanks();
 loadMylists();
 loadFilterPresets();
 loadApiKeyStatus();
+loadAppVersion();

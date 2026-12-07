@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from settings_store import get_effective_youtube_api_key
+from version import USER_AGENT
 
 _BASE_DIR = os.path.dirname(
     os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)
@@ -24,7 +25,7 @@ load_dotenv()
 
 HEADERS = {
     # VocaDB APIのルールに従い、識別可能なUser-Agentを指定する
-    "User-Agent": "VocaDBRandomPlay/1.0 (https://github.com/tumugi39/VocaDBRandomPlay)"
+    "User-Agent": USER_AGENT
 }
 
 KOTONOHA_AKANE_ID = 40988
@@ -1118,7 +1119,7 @@ def isPlayable_nicovideo_embed_html(video_id: str, is_link: bool, max_retries: i
     url = f"https://embed.nicovideo.jp/watch/{clean_id}"
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "VocaDBRandomPlay/1.0 (https://github.com/tumugi39/VocaDBRandomPlay)"}
+        headers={"User-Agent": USER_AGENT}
     )
 
     final_url = url

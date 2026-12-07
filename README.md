@@ -46,7 +46,10 @@ VocaDB Public API を利用して VOCALOID / 合成音声楽曲を検索し、Yo
 ├── mylist_store.py         # 複数マイリスト永続化（mylists.json）
 ├── filter_preset_store.py  # 絞り込み条件プリセット永続化（filter_presets.json）
 ├── settings_store.py       # YouTube API キー設定永続化（settings.json）
+├── version.py              # アプリバージョン・User-Agent の単一定義
+├── CHANGELOG.md            # バージョン別変更履歴
 ├── requirements.txt        # Python 依存パッケージ定義
+├── .github/workflows/      # GitHub Actions（CI テスト・タグ push 時の Windows exe 自動リリース）
 ├── web/
 │   ├── index.html          # メイン UI
 │   ├── styles.css          # スタイルシート
@@ -89,6 +92,21 @@ python -m unittest discover -s tests -v
 
 # フロントエンドテスト（Node.js 20+）
 node tests/test_frontend.mjs
+```
+
+## リリース・バージョン管理
+
+アプリのバージョンは [version.py](./version.py) の `APP_VERSION`（セマンティックバージョニング：`MAJOR.MINOR.PATCH`）で一元管理しています。
+
+```bash
+# 1. version.py と CHANGELOG.md を更新してコミット
+git add version.py CHANGELOG.md
+git commit -m "chore: release v1.0.0"
+
+# 2. バージョンタグを push（GitHub Actions が自動でテスト→exe ビルド→GitHub Release 公開を実行）
+git tag -a v1.0.0 -m "Release v1.0.0"
+git push origin main
+git push origin v1.0.0
 ```
 
 ## 使用 API
