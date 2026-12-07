@@ -25,6 +25,7 @@
   box-sizing: border-box;
   margin: 0;
   padding: 0;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -63,7 +64,7 @@ button:disabled {
   grid-template-columns: minmax(0, 1fr) 340px;
   height: 100vh;
   gap: 16px;
-  padding: 16px;
+  padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(16px + env(safe-area-inset-bottom, 0px));
 }
 
 /* Left Panel */
@@ -1702,7 +1703,7 @@ button:disabled {
   background: #434e63;
 }
 
-/* Responsive fallback for narrow windows */
+/* Responsive fallback for narrow windows / Android */
 @media (max-width: 860px) {
   html,
   body {
@@ -1713,10 +1714,31 @@ button:disabled {
     grid-template-columns: 1fr;
     height: auto;
     min-height: 100vh;
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 10px calc(16px + env(safe-area-inset-bottom, 0px));
+    gap: 12px;
+  }
+
+  .app-header {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .app-title {
+    font-size: 16px;
+  }
+
+  .btn,
+  .ctrl-btn {
+    min-height: 40px;
   }
 
   .playlist-panel {
     max-height: 360px;
+  }
+
+  .modal-card {
+    max-height: 92dvh;
+    overflow-y: auto;
   }
 
   .mylist-manager-body {
