@@ -109,6 +109,9 @@ ALLOWED_SONG_TYPES: frozenset[str] = frozenset({
     "Remix",
 })
 
+# カバー曲の親曲用に登録された非ボカロ曲タグを常に除外する
+DEFAULT_EXCLUDED_TAG_IDS: tuple[int, ...] = (6751,)
+
 # セッション内キャッシュ（子ボイスバンク解決用）
 _VOICEBANK_SUBTREE_CACHE: dict[int, frozenset[int]] = {}
 _ARTIST_BASE_CACHE: dict[int, int | None] = {}
@@ -803,8 +806,13 @@ def vocadb_search(
         )
         base_params["beforeDate"] = effective_before.isoformat()
 
-    if search_params.excludedTagIds:
-        base_params["excludedTagIds[]"] = search_params.excludedTagIds
+    effective_excluded_tags = list(dict.fromkeys([
+        *DEFAULT_EXCLUDED_TAG_IDS,
+        *(search_params.excludedTagIds or []),
+    ]))
+    if effective_excluded_tags:
+        for idx, tag_id in enumerate(effective_excluded_tags):
+            base_params[f"excludedTagIds[{idx}]"] = tag_id
         base_params["childTags"] = True  # 派生タグも除外する
 
     if search_params.releaseEventId:

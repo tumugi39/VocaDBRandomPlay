@@ -190,8 +190,27 @@ class TestVocaDBSearch(unittest.TestCase):
         self.assertEqual(len(res["data"]), 1)
         first = captured_params[0]
         self.assertEqual(first["beforeDate"], "2024-05-11T00:00:00")
-        self.assertEqual(first["excludedTagIds[]"], [100, 200])
+        self.assertEqual(first["excludedTagIds[0]"], 6751)
+        self.assertEqual(first["excludedTagIds[1]"], 100)
+        self.assertEqual(first["excludedTagIds[2]"], 200)
+        self.assertNotIn("excludedTagIds[]", first)
+        self.assertTrue(first["childTags"])
         self.assertEqual(first["pvServices"], "NicoNicoDouga")
+
+        # excludedTagIds 未指定時でも 6751 が自動除外され、重複指定時も重複しない
+        captured_params.clear()
+        with patch.object(vocadb_api.requests, "get", side_effect=fake_get):
+            vocadb_api.vocadb_search(vocadb_api.VocaDBSearchParams(), test=True)
+        self.assertEqual(captured_params[0]["excludedTagIds[0]"], 6751)
+        self.assertNotIn("excludedTagIds[1]", captured_params[0])
+        self.assertNotIn("excludedTagIds[]", captured_params[0])
+        self.assertTrue(captured_params[0]["childTags"])
+
+        captured_params.clear()
+        with patch.object(vocadb_api.requests, "get", side_effect=fake_get):
+            vocadb_api.vocadb_search(vocadb_api.VocaDBSearchParams.from_dict({"excludedTagIds": [6751]}), test=True)
+        self.assertEqual(captured_params[0]["excludedTagIds[0]"], 6751)
+        self.assertNotIn("excludedTagIds[1]", captured_params[0])
 
     def test_or_mode_dedupes_and_uses_artist_id_array(self):
         captured_artists = []
