@@ -1578,6 +1578,75 @@ button:disabled {
   font-weight: 500;
 }
 
+/* Settings Modal & API Key Warning */
+.nav-warn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #fbbf24;
+  box-shadow: 0 0 6px rgba(251, 191, 36, 0.7);
+  flex-shrink: 0;
+}
+
+.settings-modal-card {
+  max-width: 480px;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.settings-body {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-status-banner {
+  margin: 12px 20px 0;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  border: 1px solid rgba(57, 197, 187, 0.35);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.settings-api-status {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+  border: 1px solid var(--border-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+
+.settings-api-status.configured {
+  border-color: rgba(57, 197, 187, 0.4);
+  color: var(--accent);
+}
+
+.settings-api-status.missing {
+  border-color: rgba(251, 191, 36, 0.4);
+  color: #fde68a;
+}
+
+.settings-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.settings-note code {
+  background: var(--bg-base);
+  padding: 1px 4px;
+  border-radius: 4px;
+  color: var(--text-secondary);
+}
+
 /* Scrollbar */
 ::-webkit-scrollbar {
   width: 8px;

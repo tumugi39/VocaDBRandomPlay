@@ -1,79 +1,107 @@
-# ボカロ曲ランダム連続再生プログラム
+# ボカロ曲ランダム連続再生プログラム（VocaDB Random Play）
 
-## 機能
+VocaDB Public API を利用して VOCALOID / 合成音声楽曲を検索し、YouTube / ニコニコ動画でランダム連続再生するデスクトップアプリです。
 
-VOCALOID楽曲をランダムで再生するツール
+## 主な機能
 
-いくつかの条件で絞り込める
+- **ランダム連続再生（YouTube 優先＋ニコニコ動画フォールバック）**
+  - VocaDB からランダムに最大 500 件を取得し、YouTube Data API / ニコニコ動画スナップショット検索 API で生存・埋め込み可否・再生数を確認したうえでシャッフル再生します。
+  - YouTube 再生時は字幕をデフォルト OFF で再生します。
+  - ニコニコ動画は 1 曲目を即時確認して再生を開始し、残りの楽曲はバックグラウンドで順次確認します。
+- **共通コントロールバー & 2 カラム UI**
+  - 左側に動画プレイヤー＋共通コントロールバー（再生/一時停止・前へ・次へ・シークバー）と楽曲情報、右側に確認済みプレイリスト一覧を表示します。
+- **絞り込み検索 & プリセット保存**
+  - 曲タイプ（オリジナル / リマスター / リミックス）
+  - キャラクター（41 キャラ複数選択、OR / AND、部分一致 / 完全一致、琴葉茜＆葵同時選択時の合体ボイスバンク対応）
+  - 投稿期間（開始日・終了日、終了日は当日を含む）
+  - 再生数（YouTube / ニコニコ動画それぞれの最低・最高再生数、OR / AND 切替／片方のみ指定時は該当プラットフォームのみで絞り込み）
+  - 絞り込み条件の複数保存（`filter_presets.json` へローカル保存、読込・上書き・削除・ワンクリック切替）
+- **複数マイリスト機能**
+  - ローカル JSON（`mylists.json`）に複数のマイリストを作成・改名・削除・楽曲登録できます。
+  - マイリスト管理モーダルから順番再生・シャッフル再生・指定曲からの再生が可能です。
+- **アプリ内設定（YouTube API キー管理）**
+  - ヘッダー右上の「設定」ボタンから YouTube Data API v3 キーをローカル（`settings.json`）に保存・削除できます（`.env` / 環境変数 `YOUTUBE_API_KEY` へのフォールバックにも対応）。
 
-- 曲タイプ：オリジナル / リミックス / リマスター
-- キャラクター：複数選択(OR/AND)、完全一致・部分一致
-- 投稿期間：開始日、終了日
-- 再生数：最低・最高再生数(プラットフォームごとに指定)
-- イベント：指定イベント
-- その他絞り込み・除外用タグ：ポエムロイドなど
+## 動作環境
 
-## 制作環境
+- Python 3.12+（開発確認環境: Python 3.14）
+- **Windows**：全機能対応（WebView2 CDP によるニコニコ動画自動再生開始＋WinRT GSMTC による再生制御・終了検知）
+- **macOS / Linux**：アプリ起動・VocaDB 検索・YouTube 再生・マイリスト・設定機能に対応（ニコニコ動画の自動再生開始・WinRT 連携は Windows 専用のため手動再生となります）
 
+依存パッケージは [requirements.txt](./requirements.txt) で管理しています。
+
+- `requests`
+- `pywebview`
+- `google-api-python-client`
+- `python-dotenv`
+- `winrt-*`（Windows のみ `sys_platform == "win32"` で自動インストール）
+
+## ディレクトリ構成
+
+```text
+.
+├── app.py                  # pywebview アプリ本体・Python API ブリッジ・WinRT 監視（Windows）
+├── server.py               # ローカル HTTP サーバー（web/ 配信・Referrer-Policy 付与）
+├── vocadb_api.py           # VocaDB / YouTube / ニコニコ動画 API 連携・検索・フィルタ
+├── mylist_store.py         # 複数マイリスト永続化（mylists.json）
+├── filter_preset_store.py  # 絞り込み条件プリセット永続化（filter_presets.json）
+├── settings_store.py       # YouTube API キー設定永続化（settings.json）
+├── requirements.txt        # Python 依存パッケージ定義
+├── web/
+│   ├── index.html          # メイン UI
+│   ├── styles.css          # スタイルシート
+│   └── script.js           # フロントエンド制御・ネイティブブリッジ
+└── tests/
+    ├── test_vocadb_api.py      # API・検索・フィルタ単体テスト
+    ├── test_stores.py          # 各種ストア単体テスト
+    ├── test_app_and_server.py  # パス解決・クロスプラットフォーム・URL検証・監視テスト
+    └── test_frontend.mjs       # フロントエンド（サニタイズ・設定・末尾ガード）テスト
 ```
-Python 3.14
-  ├ requests
-  ├ pywebview
-  ├ google-api-python-client
-  ├ google-auth-oauthlib
-  ├ google-auth-httplib2
-  ├ winrt.windows.media.control
-  └ python-dotenv
+
+※ ユーザーデータ（`settings.json` / `mylists.json` / `filter_presets.json` / `.env`）は `.gitignore` 対象です。
+
+## セットアップ & 実行方法
+
+```bash
+# 1. 依存パッケージをインストール
+pip install -r requirements.txt
+
+# 2. アプリを起動（どのカレントディレクトリからでも起動可能）
+python app.py
 ```
 
-## 構成
+### YouTube Data API v3 キーの設定
 
+以下のいずれかの方法で設定できます（アプリ内設定が優先されます）。
+
+1. **アプリ内から設定（推奨）**：起動後、画面右上の「設定」ボタンから YouTube Data API v3 キーを入力して保存（ローカルの `settings.json` に保存されます）。
+2. **`.env` または環境変数**：プロジェクト直下に `.env` を作成し、`YOUTUBE_API_KEY=あなたのAPIキー` を記載する。
+
+※ キー未設定でも、ニコニコ動画の楽曲取得・再生やマイリスト機能は動作します。
+
+## テストの実行方法
+
+すべてオフライン（モックベース）で実行できます。
+
+```bash
+# Python 単体テスト
+python -m unittest discover -s tests -v
+
+# フロントエンドテスト（Node.js 20+）
+node tests/test_frontend.mjs
 ```
-.gitignore
-README.md
-app.py            # メインでpywebviewを動かす
-server.py         # pywebviewで動かすようのhttp.serverの設定
-vocadb_api.py  # APIを使って楽曲一覧を出す
-web
-  index.html      # pywebviewで表示するページ
-```
 
-### 使用API
+## 使用 API
 
-- [VocaDB Public API](https://wiki.vocadb.net/docs/public-api)
-  - ボカロ曲の検索用に使うメインAPI
-- [YouTube Data API](https://developers.google.com/youtube/data/getting-started?hl=ja) ※要APIキー
-  - YouTubeの再生数取得用
-- [ニコニコ動画 スナップショット検索API v2](https://site.nicovideo.jp/search-api-docs/snapshot)
-  - ニコニコ動画の再生数取得用
-- [YouTube IFrame Player API](https://developers.google.com/youtube/iframe_api_reference?hl=ja) ※JavaScript API
-  - YouTubeの再生用
-- [MediaSession API](https://developer.mozilla.org/ja/docs/Web/API/MediaSession) ※JavaScript API
-  - ニコニコの再生用に使用
+- [VocaDB Public API](https://wiki.vocadb.net/docs/public-api) — 楽曲・ボイスバンク検索
+- [YouTube Data API v3](https://developers.google.com/youtube/data/getting-started?hl=ja)（※要 API キー）— YouTube 埋め込み可否・再生数取得
+- [ニコニコ動画 スナップショット検索 API v2](https://site.nicovideo.jp/search-api-docs/snapshot) — ニコニコ動画の生存・再生数取得
+- [YouTube IFrame Player API](https://developers.google.com/youtube/iframe_api_reference?hl=ja) — YouTube プレイヤー制御
+- Windows Runtime `GlobalSystemMediaTransportControls`（GSMTC）＋ WebView2 CDP（Windows のみ）— ニコニコ動画埋め込みの再生開始・一時停止・シーク・終了検知
 
-## 設計
+## 設計・補足仕様
 
-### 動作順序
-
-1. 絞り込み条件を指定して再生
-2. VocaDB APIで絞り込み条件で500件検索(再生数以外)
-   - その後、YouTube Data API と ニコニコ動画 スナップショット検索API v2 を使い、「削除されていないか」をあらかじめ確認する
-   - 再生数絞り込みがある場合はYouTube Data API、ニコニコ動画 スナップショット検索API v2で再生数を取得し、条件に合うか確認する。
-3. その範囲内でシャッフルして再生する。
-   - YouTubeで再生できるならYouTubeで、YouTubeで再生できなくてニコニコ動画で再生できるならニコニコ動画で再生する。
-   - 埋め込み再生が禁止されている場合は除外する
-4. 再生
-   - 再生はアプリ側で制御する。
-     - YouTubeはYouTube IFrame Player APIで、ニコニコ動画はMediaSession APIで制御する
-
-### 細かい仕様
-
-- 非公開APIは使用しない。ただし、GETしたHTMLの分析は使用してもいいこととする。
-- 現在はWindows専用となっているが、今後macOSやLinuxで動かせるようにしたい
-  - あとAndroidでも動かしたい
-- 最終的にPyInstallerでexeファイル化したい
-- ローカルファイルだとYouTube IFrame Player APIが読み込めないので、`http.server`を使ってHTMLを配信する。
-- ニコニコ動画の埋め込みは以下の仕様(200x200の場合)
-    ```html
-    <script type="application/javascript" src="https://embed.nicovideo.jp/watch/(動画ID)/script?w=200&h=200"></script>
-    ```
+- 非公開 API は使用しません（公開 API および埋め込み HTML の解析のみ使用）。
+- ローカルファイル (`file://`) では YouTube IFrame Player API のリファラ制約で再生できないため、ローカル `http.server`（[server.py](./server.py)）で `web/` を配信しています。
+- 外部ブラウザ遷移時は許可ドメイン（YouTube / ニコニコ動画 / VocaDB）のみに制限し、埋め込み用 `videoId` はフロントエンド側で形式検証を行っています。
+- 将来的な PyInstaller exe 化（`sys._MEIPASS` / `sys.frozen` 分岐）および Android 等への移植を見据え、フロントエンドのネイティブ呼び出しは `nativeApi` ブリッジ層に集約しています。

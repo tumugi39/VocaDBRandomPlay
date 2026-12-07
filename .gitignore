@@ -4,3 +4,4 @@ test_ref/
 *.code-workspace
 mylists.json
 filter_presets.json
+settings.json

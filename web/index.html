@@ -21,6 +21,10 @@
             マイリスト
             <span id="mylists-total-badge" class="nav-count-badge" hidden>0</span>
           </button>
+          <button id="open-settings-button" class="btn btn-secondary btn-sm" type="button">
+            設定
+            <span id="settings-warn-dot" class="nav-warn-dot" title="YouTube API キー未設定" hidden></span>
+          </button>
         </div>
       </header>
 
@@ -426,6 +430,40 @@
               <ul id="mylist-tracks-list" class="mylist-tracks-list"></ul>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 設定モーダル（YouTube API キー設定） -->
+  <div id="settings-modal" class="modal-backdrop" hidden>
+    <div class="modal-card settings-modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
+      <div class="filter-modal-header">
+        <h4 id="settings-modal-title">設定</h4>
+        <button id="settings-close-x" class="modal-close-btn" type="button" aria-label="閉じる" title="閉じる">×</button>
+      </div>
+
+      <div id="settings-error" class="filter-error-banner" role="alert" hidden></div>
+      <div id="settings-status-banner" class="settings-status-banner" hidden></div>
+
+      <div class="settings-body">
+        <section class="filter-section">
+          <div class="filter-section-header">
+            <span class="filter-section-title">YouTube Data API v3 キー</span>
+          </div>
+          <div id="settings-api-status" class="settings-api-status">確認中...</div>
+          <input id="settings-yt-api-key-input" class="filter-input" type="password" maxlength="128" placeholder="AIza...（新しい YouTube Data API v3 キーを入力）" autocomplete="off">
+          <p class="settings-note">
+            配布版（exe 等）でクォータ上限（1日 10,000 ユニット）を共有しないよう、ユーザー自身の API キーをローカル（<code>settings.json</code>）に保存できます。未設定時は <code>.env</code> / 環境変数の <code>YOUTUBE_API_KEY</code> が使用されます。
+          </p>
+        </section>
+      </div>
+
+      <div class="filter-modal-footer">
+        <button id="settings-clear-button" class="btn btn-danger-ghost" type="button" disabled>保存キーを削除</button>
+        <div class="modal-actions">
+          <button id="settings-cancel-button" class="btn btn-secondary btn-sm" type="button">閉じる</button>
+          <button id="settings-save-button" class="btn btn-primary btn-sm" type="button">保存</button>
         </div>
       </div>
     </div>

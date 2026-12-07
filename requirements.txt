@@ -1,0 +1,9 @@
+requests>=2.31.0
+pywebview>=5.0.0
+google-api-python-client>=2.100.0
+python-dotenv>=1.0.0
+winrt-runtime>=3.0.0; sys_platform == "win32"
+winrt-Windows.Foundation>=3.0.0; sys_platform == "win32"
+winrt-Windows.Foundation.Collections>=3.0.0; sys_platform == "win32"
+winrt-Windows.Media.Control>=3.0.0; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=3.0.0; sys_platform == "win32"

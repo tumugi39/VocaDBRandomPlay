@@ -83,6 +83,24 @@ const nativeApi = {
         }
         return Promise.resolve({ ok: false, error: "絞り込み条件保存APIが利用できません" });
     },
+    getApiKeyStatus() {
+        if (this.isAvailable() && window.pywebview.api.get_api_key_status) {
+            return window.pywebview.api.get_api_key_status();
+        }
+        return Promise.resolve({ configured: false, source: "none", masked: "", hasSavedKey: false });
+    },
+    saveYoutubeApiKey(apiKey) {
+        if (this.isAvailable() && window.pywebview.api.save_youtube_api_key) {
+            return window.pywebview.api.save_youtube_api_key(apiKey);
+        }
+        return Promise.resolve({ ok: false, error: "設定APIが利用できません" });
+    },
+    clearYoutubeApiKey() {
+        if (this.isAvailable() && window.pywebview.api.clear_youtube_api_key) {
+            return window.pywebview.api.clear_youtube_api_key();
+        }
+        return Promise.resolve({ ok: false, error: "設定APIが利用できません" });
+    },
     getNewPlaylist(params) {
         return window.pywebview.api.get_new_playlist(params);
     },
@@ -294,6 +312,18 @@ const vocadbReportNote = document.getElementById("vocadb-report-note");
 
 const openMylistsButton = document.getElementById("open-mylists-button");
 const mylistsTotalBadge = document.getElementById("mylists-total-badge");
+const openSettingsButton = document.getElementById("open-settings-button");
+const settingsWarnDot = document.getElementById("settings-warn-dot");
+
+const settingsModal = document.getElementById("settings-modal");
+const settingsCloseX = document.getElementById("settings-close-x");
+const settingsErrorElement = document.getElementById("settings-error");
+const settingsStatusBanner = document.getElementById("settings-status-banner");
+const settingsApiStatusElement = document.getElementById("settings-api-status");
+const settingsYtApiKeyInput = document.getElementById("settings-yt-api-key-input");
+const settingsClearButton = document.getElementById("settings-clear-button");
+const settingsCancelButton = document.getElementById("settings-cancel-button");
+const settingsSaveButton = document.getElementById("settings-save-button");
 
 const saveMylistModal = document.getElementById("save-mylist-modal");
 const saveMylistCloseX = document.getElementById("save-mylist-close-x");
@@ -384,6 +414,19 @@ ytApiTag.src = "https://www.youtube.com/iframe_api";
 document.head.appendChild(ytApiTag);
 
 // --- ユーティリティ ---
+const NICO_VIDEO_ID_PATTERN = /^[a-z]{2}\d+$/;
+const YOUTUBE_VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
+
+function sanitizeNicoVideoId(videoId) {
+    const s = String(videoId ?? "").trim();
+    return NICO_VIDEO_ID_PATTERN.test(s) ? s : null;
+}
+
+function sanitizeYouTubeVideoId(videoId) {
+    const s = String(videoId ?? "").trim();
+    return YOUTUBE_VIDEO_ID_PATTERN.test(s) ? s : null;
+}
+
 function formatTime(seconds) {
     const safe = Number.isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0;
     const h = Math.floor(safe / 3600);
@@ -408,6 +451,7 @@ function setPlaylistLoadingState(loading) {
     if (playButton) playButton.disabled = isLoadingPlaylist;
     if (filterButton) filterButton.disabled = isLoadingPlaylist;
     if (openMylistsButton) openMylistsButton.disabled = isLoadingPlaylist;
+    if (openSettingsButton) openSettingsButton.disabled = isLoadingPlaylist;
     if (idlePresetChips) {
         const chips = idlePresetChips.querySelectorAll(".idle-preset-chip");
         for (const chip of chips) {
@@ -418,6 +462,7 @@ function setPlaylistLoadingState(loading) {
         if (filterModal && !filterModal.hidden) closeFilterModal();
         if (mylistManagerModal && !mylistManagerModal.hidden) closeMylistManagerModal();
         if (saveMylistModal && !saveMylistModal.hidden) closeSaveMylistModal();
+        if (settingsModal && !settingsModal.hidden) closeSettingsModal();
     }
 }
 
@@ -1145,22 +1190,24 @@ async function checkAllTracks(gen) {
 // --- 外部サイトリンク ---
 function openYouTube() {
     const song = playlist[currentIndex];
-    if (song && song.youtube_videoId) {
-        nativeApi.openUrl(`https://youtu.be/${song.youtube_videoId}`);
+    const safeId = sanitizeYouTubeVideoId(song?.youtube_videoId);
+    if (safeId) {
+        nativeApi.openUrl(`https://youtu.be/${safeId}`);
     }
 }
 
 function openNicoNico() {
     const song = playlist[currentIndex];
-    if (song && song.niconico_videoId) {
-        nativeApi.openUrl(`https://nico.ms/${song.niconico_videoId}`);
+    const safeId = sanitizeNicoVideoId(song?.niconico_videoId);
+    if (safeId) {
+        nativeApi.openUrl(`https://nico.ms/${safeId}`);
     }
 }
 
 function openVocaDB() {
     const song = playlist[currentIndex];
-    if (song && song.songId != null) {
-        nativeApi.openUrl(`https://vocadb.net/S/${song.songId}`);
+    if (song && song.songId != null && Number.isInteger(Number(song.songId))) {
+        nativeApi.openUrl(`https://vocadb.net/S/${Number(song.songId)}`);
     }
 }
 
@@ -1404,6 +1451,14 @@ async function playNicoNico(videoId, playToken) {
     const container = document.getElementById("nico-container");
     if (!container) return;
 
+    const safeVideoId = sanitizeNicoVideoId(videoId);
+    if (!safeVideoId) {
+        console.error("不正なニコニコ動画IDのため再生をスキップします:", videoId);
+        container.innerHTML = "";
+        nextSong();
+        return;
+    }
+
     container.innerHTML = "";
     showNicoLoadingBanner();
 
@@ -1444,7 +1499,7 @@ async function playNicoNico(videoId, playToken) {
         </head>
         <body>
             <script
-                src="https://embed.nicovideo.jp/watch/${videoId}/script?w=${embedW}&h=${embedH}"
+                src="https://embed.nicovideo.jp/watch/${safeVideoId}/script?w=${embedW}&h=${embedH}"
                 referrerpolicy="no-referrer">
             <\/script>
         </body>
@@ -2242,7 +2297,9 @@ if (filterModal) {
 if (typeof document !== "undefined" && document.addEventListener) {
     document.addEventListener("keydown", (event) => {
         if (event.key !== "Escape") return;
-        if (saveMylistModal && !saveMylistModal.hidden) {
+        if (settingsModal && !settingsModal.hidden) {
+            closeSettingsModal();
+        } else if (saveMylistModal && !saveMylistModal.hidden) {
             closeSaveMylistModal();
         } else if (mylistManagerModal && !mylistManagerModal.hidden) {
             closeMylistManagerModal();
@@ -2546,31 +2603,33 @@ function renderMylistManager() {
             });
             actionsDiv.appendChild(playBtn);
 
-            if (tr.youtube_videoId) {
+            const safeYtId = sanitizeYouTubeVideoId(tr.youtube_videoId);
+            if (safeYtId) {
                 const ytBtn = document.createElement("button");
                 ytBtn.type = "button";
                 ytBtn.className = "btn btn-secondary btn-xs";
                 ytBtn.textContent = "YT";
                 ytBtn.title = "YouTubeで開く";
-                ytBtn.addEventListener("click", () => nativeApi.openUrl(`https://youtu.be/${tr.youtube_videoId}`));
+                ytBtn.addEventListener("click", () => nativeApi.openUrl(`https://youtu.be/${safeYtId}`));
                 actionsDiv.appendChild(ytBtn);
             }
-            if (tr.niconico_videoId) {
+            const safeNicoId = sanitizeNicoVideoId(tr.niconico_videoId);
+            if (safeNicoId) {
                 const nicoBtn = document.createElement("button");
                 nicoBtn.type = "button";
                 nicoBtn.className = "btn btn-secondary btn-xs";
                 nicoBtn.textContent = "ニコ";
                 nicoBtn.title = "ニコニコ動画で開く";
-                nicoBtn.addEventListener("click", () => nativeApi.openUrl(`https://nico.ms/${tr.niconico_videoId}`));
+                nicoBtn.addEventListener("click", () => nativeApi.openUrl(`https://nico.ms/${safeNicoId}`));
                 actionsDiv.appendChild(nicoBtn);
             }
-            if (tr.songId != null) {
+            if (tr.songId != null && Number.isInteger(Number(tr.songId))) {
                 const vdbBtn = document.createElement("button");
                 vdbBtn.type = "button";
                 vdbBtn.className = "btn btn-secondary btn-xs";
                 vdbBtn.textContent = "VocaDB";
                 vdbBtn.title = "VocaDBで開く";
-                vdbBtn.addEventListener("click", () => nativeApi.openUrl(`https://vocadb.net/S/${tr.songId}`));
+                vdbBtn.addEventListener("click", () => nativeApi.openUrl(`https://vocadb.net/S/${Number(tr.songId)}`));
                 actionsDiv.appendChild(vdbBtn);
             }
 
@@ -2870,6 +2929,132 @@ if (mylistDeleteConfirmButton) {
     });
 }
 
+// --- 設定モーダル（YouTube API キー管理） ---
+function setSettingsError(message) {
+    if (!settingsErrorElement) return;
+    if (message) {
+        settingsErrorElement.textContent = message;
+        settingsErrorElement.hidden = false;
+    } else {
+        settingsErrorElement.textContent = "";
+        settingsErrorElement.hidden = true;
+    }
+}
+
+function setSettingsStatusBanner(message) {
+    if (!settingsStatusBanner) return;
+    if (message) {
+        settingsStatusBanner.textContent = message;
+        settingsStatusBanner.hidden = false;
+    } else {
+        settingsStatusBanner.textContent = "";
+        settingsStatusBanner.hidden = true;
+    }
+}
+
+function renderApiKeyStatus(status) {
+    const configured = Boolean(status && status.configured);
+    if (settingsWarnDot) {
+        settingsWarnDot.hidden = configured;
+    }
+    if (settingsClearButton) {
+        settingsClearButton.disabled = !Boolean(status && status.hasSavedKey);
+    }
+    if (!settingsApiStatusElement) return;
+
+    settingsApiStatusElement.classList.toggle("configured", configured);
+    settingsApiStatusElement.classList.toggle("missing", !configured);
+
+    if (!configured) {
+        settingsApiStatusElement.textContent = "未設定（YouTube の再生数取得・再生には API キーが必要です）";
+    } else if (status.source === "settings") {
+        settingsApiStatusElement.textContent = `設定済み（アプリ設定）: ${status.masked || "****"}`;
+    } else {
+        settingsApiStatusElement.textContent = `設定済み（.env / 環境変数）: ${status.masked || "****"}`;
+    }
+}
+
+async function loadApiKeyStatus() {
+    try {
+        await nativeApi.waitUntilReady();
+        const status = await nativeApi.getApiKeyStatus();
+        renderApiKeyStatus(status);
+        return status;
+    } catch (e) {
+        console.error("API キー設定状況の取得に失敗しました:", e);
+        return null;
+    }
+}
+
+async function openSettingsModal() {
+    if (!settingsModal || isLoadingPlaylist) return;
+    setSettingsError(null);
+    setSettingsStatusBanner(null);
+    if (settingsYtApiKeyInput) settingsYtApiKeyInput.value = "";
+    settingsModal.hidden = false;
+    await loadApiKeyStatus();
+}
+
+function closeSettingsModal() {
+    if (!settingsModal) return;
+    setSettingsError(null);
+    setSettingsStatusBanner(null);
+    if (settingsYtApiKeyInput) settingsYtApiKeyInput.value = "";
+    settingsModal.hidden = true;
+}
+
+async function saveSettingsApiKey() {
+    if (!settingsYtApiKeyInput) return;
+    setSettingsError(null);
+    setSettingsStatusBanner(null);
+    const key = String(settingsYtApiKeyInput.value || "").trim();
+    if (!key) {
+        setSettingsError("YouTube Data API v3 キーを入力してください。");
+        return;
+    }
+    const res = await nativeApi.saveYoutubeApiKey(key);
+    if (!res || !res.ok) {
+        setSettingsError(res?.error || "API キーの保存に失敗しました。");
+        return;
+    }
+    settingsYtApiKeyInput.value = "";
+    if (res.status) renderApiKeyStatus(res.status);
+    setSettingsStatusBanner("YouTube API キーを保存しました。");
+}
+
+async function clearSettingsApiKey() {
+    setSettingsError(null);
+    setSettingsStatusBanner(null);
+    const res = await nativeApi.clearYoutubeApiKey();
+    if (!res || !res.ok) {
+        setSettingsError(res?.error || "保存キーの削除に失敗しました。");
+        return;
+    }
+    if (res.status) renderApiKeyStatus(res.status);
+    setSettingsStatusBanner("保存済みの API キーを削除しました。");
+}
+
+if (openSettingsButton) {
+    openSettingsButton.addEventListener("click", () => openSettingsModal());
+}
+if (settingsCloseX) settingsCloseX.addEventListener("click", () => closeSettingsModal());
+if (settingsCancelButton) settingsCancelButton.addEventListener("click", () => closeSettingsModal());
+if (settingsSaveButton) settingsSaveButton.addEventListener("click", () => saveSettingsApiKey());
+if (settingsClearButton) settingsClearButton.addEventListener("click", () => clearSettingsApiKey());
+if (settingsYtApiKeyInput) {
+    settingsYtApiKeyInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            saveSettingsApiKey();
+        }
+    });
+}
+if (settingsModal) {
+    settingsModal.addEventListener("click", (event) => {
+        if (event.target === settingsModal) closeSettingsModal();
+    });
+}
+
 // 初期描画
 renderFilterSummary();
 renderPlaylist();
@@ -2878,3 +3063,4 @@ updatePlayPauseButtonVisual();
 loadVoicebanks();
 loadMylists();
 loadFilterPresets();
+loadApiKeyStatus();

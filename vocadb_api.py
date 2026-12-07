@@ -14,7 +14,12 @@ from urllib.parse import urlparse, parse_qs
 from dotenv import load_dotenv
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from settings_store import get_effective_youtube_api_key
 
+_BASE_DIR = os.path.dirname(
+    os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)
+)
+load_dotenv(os.path.join(_BASE_DIR, ".env"))
 load_dotenv()
 
 HEADERS = {
@@ -944,9 +949,9 @@ def filter_youtube_ids(
     unique_video_ids = list(dict.fromkeys(video_ids))
     request_video_ids = [unique_video_ids[i : i + 50] for i in range(0, len(unique_video_ids), 50)] # YouTube Data APIの制限により、1回のリクエストで最大50件まで
 
-    api_key = os.getenv("YOUTUBE_API_KEY")
+    api_key, _ = get_effective_youtube_api_key()
     if not api_key:
-        filtered_ids["error"] = "YOUTUBE_API_KEY が設定されていません。"
+        filtered_ids["error"] = "YOUTUBE_API_KEY が設定されていません。画面右上の「設定」から YouTube Data API キーを登録してください。"
         return filtered_ids
 
     try:

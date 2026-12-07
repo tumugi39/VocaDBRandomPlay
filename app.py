@@ -8,10 +8,12 @@ import os
 import json
 import asyncio
 import urllib.request
+from urllib.parse import urlparse
 import webbrowser
 from server import run_server
 from mylist_store import MylistStore
 from filter_preset_store import FilterPresetStore
+from settings_store import SettingsStore
 from vocadb_api import (
     VocaDBSearchParams,
     create_music_playlist,
@@ -19,20 +21,42 @@ from vocadb_api import (
     isPlayable_nicovideo_embed_html,
 )
 import webview
-from winrt.windows.media.control import (
-    GlobalSystemMediaTransportControlsSessionManager,
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus
-)
 
-# 再生状態の数値（Enum）を分かりやすい文字に変換する辞書
-STATUS_MAP = {
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus.CLOSED: "終了",
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus.OPENED: "準備完了",
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus.CHANGING: "切り替え中",
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus.STOPPED: "停止",
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING: "再生中",
-    GlobalSystemMediaTransportControlsSessionPlaybackStatus.PAUSED: "一時停止",
-}
+HAS_WINRT_MEDIA_CONTROL = False
+GlobalSystemMediaTransportControlsSessionManager = None
+GlobalSystemMediaTransportControlsSessionPlaybackStatus = None
+STATUS_MAP: dict = {}
+
+if sys.platform == "win32":
+    try:
+        from winrt.windows.media.control import (
+            GlobalSystemMediaTransportControlsSessionManager,
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus,
+        )
+        HAS_WINRT_MEDIA_CONTROL = True
+        # 再生状態の数値（Enum）を分かりやすい文字に変換する辞書
+        STATUS_MAP = {
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.CLOSED: "終了",
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.OPENED: "準備完了",
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.CHANGING: "切り替え中",
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.STOPPED: "停止",
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.PLAYING: "再生中",
+            GlobalSystemMediaTransportControlsSessionPlaybackStatus.PAUSED: "一時停止",
+        }
+    except ImportError as e:
+        print(f"[警告] winrt.windows.media.control の読み込みに失敗しました: {e}")
+
+ALLOWED_EXTERNAL_HOSTS = frozenset({
+    "youtu.be",
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "nico.ms",
+    "nicovideo.jp",
+    "www.nicovideo.jp",
+    "vocadb.net",
+    "www.vocadb.net",
+})
 
 WINDOW_TITLE = "VocaDB Random Play"
 
@@ -43,6 +67,7 @@ class PlayerApi:
         self._stop_event = stop_event
         self._mylist_store = MylistStore()
         self._filter_preset_store = FilterPresetStore()
+        self._settings_store = SettingsStore()
 
     def _call_cdp(self, method: str, params: dict, timeout: float = 5.0) -> str:
         native = getattr(self._window, "native", None)
@@ -213,6 +238,15 @@ class PlayerApi:
     def delete_filter_preset(self, preset_id: str) -> dict:
         return self._filter_preset_store.delete_preset(preset_id)
 
+    def get_api_key_status(self) -> dict:
+        return self._settings_store.get_api_key_status()
+
+    def save_youtube_api_key(self, api_key: str) -> dict:
+        return self._settings_store.set_youtube_api_key(api_key)
+
+    def clear_youtube_api_key(self) -> dict:
+        return self._settings_store.set_youtube_api_key(None)
+
     def get_new_playlist(self, params: dict | None = None):
         print("プレイリスト取得開始 params: ", params)
 
@@ -236,8 +270,15 @@ class PlayerApi:
         except Exception as e:
             print(f"{video_id}の確認中にエラーが発生しました: {e}")
             return {"isPlayable": False, "reason": "Unknown error occurred"}
-    def open_url(self, url: str):
-        webbrowser.open(url)
+    def open_url(self, url: str) -> bool:
+        if not isinstance(url, str):
+            return False
+        parsed = urlparse(url.strip())
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme not in ("https", "http") or host not in ALLOWED_EXTERNAL_HOSTS:
+            print(f"[警告] 許可されていない外部URLの起動をブロックしました: {url!r}")
+            return False
+        return bool(webbrowser.open(url.strip()))
     def debug_print(self, message: str):
         print("[api debug]: " + message)
 
@@ -735,14 +776,9 @@ async def main_async(stop_event: threading.Event, api: PlayerApi, window: webvie
     watcher.stop()
 
 def run_watcher_thread(stop_event: threading.Event, api: PlayerApi, window: webview.Window):
+    if not HAS_WINRT_MEDIA_CONTROL:
+        return
     asyncio.run(main_async(stop_event, api, window))
-
-def format_time(seconds: float) -> str:
-    """秒数を mm:ss または hh:mm:ss 形式に変換"""
-    seconds = max(0, int(seconds))
-    m, s = divmod(seconds, 60)
-    h, m = divmod(m, 60)
-    return f"{h:02d}:{m:02d}:{s:02d}" if h > 0 else f"{m:02d}:{s:02d}"
 
 def configure_webview_autoplay():
     if sys.platform == "win32":
@@ -788,22 +824,24 @@ def wait_for_server(url: str, timeout: float = 5.0):
             time.sleep(0.1)
 
 def install_safe_evaluate_js(window: webview.Window, stop_event: threading.Event):
-    """ウィンドウ閉鎖・WebView2 破棄後の evaluate_js 呼び出しによる ObjectDisposedException を防ぐ"""
+    """ウィンドウ閉鎖・WebView2 破棄後の evaluate_js 呼び出しによる例外を防ぐ"""
     orig_evaluate_js = window.evaluate_js
 
     def safe_evaluate_js(*args, **kwargs):
         if stop_event.is_set():
             return None
-        native = getattr(window, "native", None)
-        webview_ctrl = getattr(native, "webview", None)
-        if webview_ctrl is None:
-            return None
-        if getattr(webview_ctrl, "IsDisposed", False) or not getattr(webview_ctrl, "IsHandleCreated", True):
-            return None
+        webview_ctrl = None
+        if sys.platform == "win32":
+            native = getattr(window, "native", None)
+            webview_ctrl = getattr(native, "webview", None)
+            if webview_ctrl is None:
+                return None
+            if getattr(webview_ctrl, "IsDisposed", False) or not getattr(webview_ctrl, "IsHandleCreated", True):
+                return None
         try:
             return orig_evaluate_js(*args, **kwargs)
         except Exception:
-            if stop_event.is_set() or getattr(webview_ctrl, "IsDisposed", False):
+            if stop_event.is_set() or (webview_ctrl is not None and getattr(webview_ctrl, "IsDisposed", False)):
                 return None
             raise
 
@@ -843,11 +881,14 @@ if __name__ == "__main__":
     window.events.closing += _on_window_closing
     window.events.closed += _on_window_closing
 
-    watcher_thread = threading.Thread(target=run_watcher_thread, args=(stop_event, api, window), daemon=True)
-    watcher_thread.start()
+    watcher_thread = None
+    if sys.platform == "win32" and HAS_WINRT_MEDIA_CONTROL:
+        watcher_thread = threading.Thread(target=run_watcher_thread, args=(stop_event, api, window), daemon=True)
+        watcher_thread.start()
 
     webview.start()
 
     stop_event.set()
-    watcher_thread.join(timeout=1.0)
+    if watcher_thread is not None:
+        watcher_thread.join(timeout=1.0)
     os._exit(0)
