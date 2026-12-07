@@ -60,6 +60,44 @@ ALLOWED_EXTERNAL_HOSTS = frozenset({
 
 WINDOW_TITLE = "VocaDB Random Play"
 
+
+def configure_console_encoding() -> None:
+    """Windows / PyInstaller 環境で cp932 出力時の UnicodeEncodeError を防ぐ"""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            try:
+                stream.reconfigure(errors="replace")
+            except Exception:
+                pass
+
+
+def safe_print(*args, **kwargs) -> None:
+    """stdout が None (--windowed) や cp932 の環境でも例外を出さずにログ出力する"""
+    target = kwargs.get("file", sys.stdout)
+    if target is None:
+        return
+    try:
+        print(*args, **kwargs)
+    except UnicodeEncodeError:
+        sep = kwargs.get("sep", " ")
+        end = kwargs.get("end", "\n")
+        flush = kwargs.get("flush", False)
+        text = sep.join(str(a) for a in args) + end
+        encoding = getattr(target, "encoding", None) or "utf-8"
+        safe_text = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        try:
+            target.write(safe_text)
+            if flush:
+                target.flush()
+        except Exception:
+            pass
+    except Exception:
+        pass
+
 class PlayerApi:
     def __init__(self, stop_event: threading.Event | None = None):
         self._window = None
@@ -133,7 +171,7 @@ class PlayerApi:
 
     def trigger_nico_click(self, view_x: float, view_y: float, is_retry: bool = False) -> dict:
         if sys.platform != "win32":
-            print("macOSやLinuxではこの機能は準備中です。")
+            safe_print("macOSやLinuxではこの機能は準備中です。")
             return {"ok": False, "already_playing": False, "reason": "Windows以外では未対応です"}
 
         if self._watcher:
@@ -167,7 +205,7 @@ class PlayerApi:
                 "clickCount": 1,
             })
         except Exception as e:
-            print(f"CDP クリック送信に失敗しました: {e}")
+            safe_print(f"CDP クリック送信に失敗しました: {e}")
             return {"ok": False, "already_playing": False, "reason": str(e)}
 
         if self._watcher:
@@ -248,18 +286,24 @@ class PlayerApi:
         return self._settings_store.set_youtube_api_key(None)
 
     def get_new_playlist(self, params: dict | None = None):
-        print("プレイリスト取得開始 params: ", params)
+        safe_print("プレイリスト取得開始 params:", params)
+
+        api_key, _ = self._settings_store.get_effective_youtube_api_key()
+        if not api_key:
+            error_msg = "YouTube Data API v3 キーが設定されていません。画面右上の「設定」から API キーを登録してください。"
+            safe_print(error_msg)
+            return {"data": [], "error": error_msg, "warnings": []}
 
         try:
             search_params = VocaDBSearchParams.from_dict(params)
         except (TypeError, ValueError) as e:
             error_msg = f"検索パラメータが不正です: {e}"
-            print(error_msg)
+            safe_print(error_msg)
             return {"data": [], "error": error_msg, "warnings": []}
 
         playlist = create_music_playlist(search_params)
 
-        print("プレイリスト: ", playlist["data"])
+        safe_print(f"プレイリスト取得完了: {len(playlist.get('data', []))}件")
 
         return playlist
     def check_niconico_playable(self, video_id: str, is_link: bool = False):
@@ -268,7 +312,7 @@ class PlayerApi:
         try:
             return isPlayable_nicovideo_embed_html(video_id, is_link)
         except Exception as e:
-            print(f"{video_id}の確認中にエラーが発生しました: {e}")
+            safe_print(f"{video_id}の確認中にエラーが発生しました: {e}")
             return {"isPlayable": False, "reason": "Unknown error occurred"}
     def open_url(self, url: str) -> bool:
         if not isinstance(url, str):
@@ -276,11 +320,11 @@ class PlayerApi:
         parsed = urlparse(url.strip())
         host = (parsed.hostname or "").lower()
         if parsed.scheme not in ("https", "http") or host not in ALLOWED_EXTERNAL_HOSTS:
-            print(f"[警告] 許可されていない外部URLの起動をブロックしました: {url!r}")
+            safe_print(f"[警告] 許可されていない外部URLの起動をブロックしました: {url!r}")
             return False
         return bool(webbrowser.open(url.strip()))
     def debug_print(self, message: str):
-        print("[api debug]: " + message)
+        safe_print("[api debug]: " + str(message))
 
 
 class MediaSessionWatcher:
@@ -849,6 +893,7 @@ def install_safe_evaluate_js(window: webview.Window, stop_event: threading.Event
 
 
 if __name__ == "__main__":
+    configure_console_encoding()
     configure_webview_autoplay()
     port = get_port(54321)
     # 127.0.0.1 ではなく localhost を指定する

@@ -7,3 +7,9 @@ filter_presets.json
 settings.json
 build/
 dist/
+*.spec
+android/local.properties
+android/.gradle/
+android/build/
+android/app/build/
+android/.idea/

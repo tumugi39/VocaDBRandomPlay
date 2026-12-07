@@ -36,13 +36,18 @@
         </div>
 
         <div class="idle-actions">
-          <button id="play-button" class="btn btn-primary" type="button">
+          <button id="play-button" class="btn btn-primary" type="button" disabled>
             <svg class="btn-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M8 5.14v13.72a1 1 0 0 0 1.52.85l11.02-6.86a1 1 0 0 0 0-1.7L9.52 4.29A1 1 0 0 0 8 5.14z"/>
             </svg>
             再生
           </button>
           <button id="filter-button" class="btn btn-secondary" type="button">絞り込み設定</button>
+        </div>
+
+        <div id="api-key-required-banner" class="api-key-required-banner" hidden>
+          <span class="api-key-required-text">再生を開始するには YouTube Data API v3 キーの設定が必要です。</span>
+          <button id="open-settings-from-banner" class="btn btn-secondary btn-sm" type="button">設定を開く</button>
         </div>
 
         <div id="status-banner" class="status-banner" hidden>

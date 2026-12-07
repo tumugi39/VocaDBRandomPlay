@@ -1,5 +1,6 @@
 import datetime
 import importlib
+import io
 import os
 import sys
 import tempfile
@@ -203,6 +204,73 @@ class TestAppCrossPlatformAndSecurity(unittest.TestCase):
         self.assertTrue(click_res["ok"])
         self.assertTrue(click_res["already_playing"])
         api._call_cdp.assert_not_called()
+
+    def test_cp932_stdout_does_not_crash_get_new_playlist_or_debug_print(self):
+        app_mod, _ = self._import_app_with_stubs(platform_name="win32", include_winrt=True)
+        api = app_mod.PlayerApi()
+
+        fake_playlist = {
+            "data": [
+                {
+                    "songId": 1,
+                    "musicName": "あ\u3099テスト OИE 🎵",
+                    "artistName": "OИE feat. 初音ミク",
+                    "service": "Youtube",
+                    "youtube_videoId": "dQw4w9WgXcQ",
+                }
+            ],
+            "error": None,
+            "warnings": [],
+        }
+
+        cp932_buf = io.BytesIO()
+        cp932_stdout = io.TextIOWrapper(cp932_buf, encoding="cp932", errors="strict")
+        with patch.object(api._settings_store, "get_effective_youtube_api_key", return_value=("AIzaTestKey12345", "settings")), \
+             patch.object(app_mod, "create_music_playlist", return_value=fake_playlist), \
+             patch.object(sys, "stdout", cp932_stdout):
+            res = api.get_new_playlist(None)
+            api.debug_print("あ\u3099 OИE 🎵")
+            cp932_stdout.flush()
+
+        self.assertEqual(res, fake_playlist)
+
+        # --windowed 相当の sys.stdout = None でも例外を出さない
+        with patch.object(api._settings_store, "get_effective_youtube_api_key", return_value=("AIzaTestKey12345", "settings")), \
+             patch.object(app_mod, "create_music_playlist", return_value=fake_playlist), \
+             patch.object(sys, "stdout", None):
+            res_none = api.get_new_playlist(None)
+            api.debug_print("あ\u3099")
+        self.assertEqual(res_none, fake_playlist)
+
+    def test_get_new_playlist_blocked_when_api_key_missing(self):
+        app_mod, _ = self._import_app_with_stubs(platform_name="win32", include_winrt=True)
+        api = app_mod.PlayerApi()
+        with patch.object(api._settings_store, "get_effective_youtube_api_key", return_value=(None, "none")), \
+             patch.object(app_mod, "create_music_playlist") as mock_create:
+            res = api.get_new_playlist(None)
+        self.assertEqual(res["data"], [])
+        self.assertIsNotNone(res["error"])
+        self.assertIn("API キー", res["error"])
+        mock_create.assert_not_called()
+
+    def test_configure_console_encoding(self):
+        app_mod, _ = self._import_app_with_stubs(platform_name="win32", include_winrt=True)
+        buf_out = io.BytesIO()
+        buf_err = io.BytesIO()
+        stream_out = io.TextIOWrapper(buf_out, encoding="cp932", errors="strict")
+        stream_err = io.TextIOWrapper(buf_err, encoding="cp932", errors="strict")
+
+        with patch.object(sys, "stdout", stream_out), patch.object(sys, "stderr", stream_err):
+            app_mod.configure_console_encoding()
+            print("あ\u3099 OИE 🎵")
+            stream_out.flush()
+
+        self.assertEqual(stream_out.errors, "replace")
+        self.assertIn("utf-8", stream_out.encoding.lower())
+
+        # None ストリームでも安全
+        with patch.object(sys, "stdout", None), patch.object(sys, "stderr", None):
+            app_mod.configure_console_encoding()
 
 
 if __name__ == "__main__":

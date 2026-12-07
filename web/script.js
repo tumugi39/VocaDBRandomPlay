@@ -195,6 +195,7 @@ let currentCheckPromise = null; // トラック確認の直列実行用
 let lastNicoCheckTime = 0; // ニコニコ動画APIの連続アクセス間隔制御用
 let isAdvancing = false; // nextSong() の多重実行防止用
 let isLoadingPlaylist = false; // プレイリスト取得・初期確認中の操作ロック用
+let isApiKeyConfigured = false; // YouTube API キー設定済みフラグ
 let nicoClickTimerId = null; // ニコニコ再生クリック用 setTimeout ハンドル
 let nicoManualFallbackTimerId = null; // ニコニコ手動再生移行用 setTimeout ハンドル
 let isNicoAwaitingManualStart = false; // タイムアウト後の手動再生開始待機中フラグ
@@ -314,6 +315,8 @@ const openMylistsButton = document.getElementById("open-mylists-button");
 const mylistsTotalBadge = document.getElementById("mylists-total-badge");
 const openSettingsButton = document.getElementById("open-settings-button");
 const settingsWarnDot = document.getElementById("settings-warn-dot");
+const apiKeyRequiredBanner = document.getElementById("api-key-required-banner");
+const openSettingsFromBannerButton = document.getElementById("open-settings-from-banner");
 
 const settingsModal = document.getElementById("settings-modal");
 const settingsCloseX = document.getElementById("settings-close-x");
@@ -446,9 +449,19 @@ function setStatusMessage(message) {
     }
 }
 
+function updatePlayButtonState() {
+    if (playButton) {
+        playButton.disabled = isLoadingPlaylist || !isApiKeyConfigured;
+        playButton.title = isApiKeyConfigured ? "" : "YouTube API キーを設定すると再生できます";
+    }
+    if (apiKeyRequiredBanner) {
+        apiKeyRequiredBanner.hidden = isApiKeyConfigured;
+    }
+}
+
 function setPlaylistLoadingState(loading) {
     isLoadingPlaylist = Boolean(loading);
-    if (playButton) playButton.disabled = isLoadingPlaylist;
+    updatePlayButtonState();
     if (filterButton) filterButton.disabled = isLoadingPlaylist;
     if (openMylistsButton) openMylistsButton.disabled = isLoadingPlaylist;
     if (openSettingsButton) openSettingsButton.disabled = isLoadingPlaylist;
@@ -914,6 +927,13 @@ function startSeekbarPolling(playToken) {
 
 // --- 再生開始 ---
 async function startPlaylist(params = currentFilterParams) {
+    if (!isApiKeyConfigured) {
+        await loadApiKeyStatus();
+        if (!isApiKeyConfigured) {
+            await openSettingsModal();
+            return;
+        }
+    }
     if (!navigator.onLine) {
         alert("インターネットに接続されていません。接続を確認してください。");
         return;
@@ -2954,6 +2974,8 @@ function setSettingsStatusBanner(message) {
 
 function renderApiKeyStatus(status) {
     const configured = Boolean(status && status.configured);
+    isApiKeyConfigured = configured;
+    updatePlayButtonState();
     if (settingsWarnDot) {
         settingsWarnDot.hidden = configured;
     }
@@ -3037,6 +3059,9 @@ async function clearSettingsApiKey() {
 if (openSettingsButton) {
     openSettingsButton.addEventListener("click", () => openSettingsModal());
 }
+if (openSettingsFromBannerButton) {
+    openSettingsFromBannerButton.addEventListener("click", () => openSettingsModal());
+}
 if (settingsCloseX) settingsCloseX.addEventListener("click", () => closeSettingsModal());
 if (settingsCancelButton) settingsCancelButton.addEventListener("click", () => closeSettingsModal());
 if (settingsSaveButton) settingsSaveButton.addEventListener("click", () => saveSettingsApiKey());
@@ -3058,6 +3083,7 @@ if (settingsModal) {
 // 初期描画
 renderFilterSummary();
 renderPlaylist();
+updatePlayButtonState();
 updateSeekbarVisual(0, 0);
 updatePlayPauseButtonVisual();
 loadVoicebanks();

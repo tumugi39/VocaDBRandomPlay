@@ -1647,6 +1647,23 @@ button:disabled {
   color: var(--text-secondary);
 }
 
+.api-key-required-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(251, 191, 36, 0.1);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+  font-size: 13px;
+}
+
+.api-key-required-text {
+  line-height: 1.4;
+}
+
 /* Scrollbar */
 ::-webkit-scrollbar {
   width: 8px;
@@ -1691,5 +1708,10 @@ button:disabled {
   .mylist-sidebar {
     border-right: none;
     border-bottom: 1px solid var(--border-subtle);
+  }
+
+  .api-key-required-banner {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }

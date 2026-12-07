@@ -224,28 +224,47 @@ async function runTests() {
         console.log("PASS: playNicoNico rejects malicious videoId without injecting srcdoc");
     }
 
-    // 3. 設定モーダル（APIキー未設定ドット表示・保存・削除・ロード中ロック）
+    // 3. 設定モーダル（APIキー未設定時の再生ブロック・保存・削除・ロード中ロック）
     {
-        const { context, getEl, apiState } = createTestEnv();
+        let getNewPlaylistCalls = 0;
+        const { context, getEl, apiState } = createTestEnv({
+            get_new_playlist: async () => {
+                getNewPlaylistCalls += 1;
+                return { data: [], error: null, warnings: [] };
+            },
+        });
         await new Promise((r) => setTimeout(r, 20));
 
-        // 初期状態は未設定なので警告ドットが表示される
+        // 初期状態は未設定なので警告ドット＆案内バナーが表示され、再生ボタンは無効
         const warnDot = getEl("settings-warn-dot");
+        const banner = getEl("api-key-required-banner");
+        const playBtn = getEl("play-button");
         assert.equal(warnDot.hidden, false);
+        assert.equal(banner.hidden, false);
+        assert.equal(playBtn.disabled, true);
 
-        // API キー保存
+        // 未設定状態で startPlaylist を呼んでも get_new_playlist は呼ばれず設定モーダルが開く
+        await vm.runInContext("startPlaylist()", context);
+        assert.equal(getNewPlaylistCalls, 0);
+        assert.equal(getEl("settings-modal").hidden, false);
+
+        // API キー保存後は再生ボタン有効・警告バナー非表示
         getEl("settings-yt-api-key-input").value = "AIzaTestKey_0123456789";
         await vm.runInContext("saveSettingsApiKey()", context);
         assert.equal(apiState.savedKeys.length, 1);
         assert.equal(warnDot.hidden, true);
+        assert.equal(banner.hidden, true);
+        assert.equal(playBtn.disabled, false);
         assert.equal(getEl("settings-yt-api-key-input").value, "");
 
-        // API キー削除
+        // API キー削除後は再び再生ボタン無効・警告バナー表示
         await vm.runInContext("clearSettingsApiKey()", context);
         assert.equal(apiState.clearedCount, 1);
         assert.equal(warnDot.hidden, false);
+        assert.equal(banner.hidden, false);
+        assert.equal(playBtn.disabled, true);
 
-        // プレイリスト取得中ロック時は設定ボタンが無効になり openSettingsModal も開かない
+        // プレイリスト取得中ロック時は設定ボタン無効・解除後も未設定なら再生ボタン無効のまま
         vm.runInContext("setPlaylistLoadingState(true)", context);
         assert.equal(getEl("open-settings-button").disabled, true);
         getEl("settings-modal").hidden = true;
@@ -254,7 +273,8 @@ async function runTests() {
 
         vm.runInContext("setPlaylistLoadingState(false)", context);
         assert.equal(getEl("open-settings-button").disabled, false);
-        console.log("PASS: settings modal & loading lock");
+        assert.equal(playBtn.disabled, true);
+        console.log("PASS: settings modal, API key playback block & loading lock");
     }
 
     // 4. プレイリスト末尾での「次の曲へ」ガード
