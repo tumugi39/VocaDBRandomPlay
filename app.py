@@ -16,7 +16,6 @@ from server import run_server
 from mylist_store import MylistStore
 from filter_preset_store import FilterPresetStore
 from settings_store import SettingsStore
-from log_utils import configure_console_encoding, safe_print
 from version import APP_VERSION
 from vocadb_api import (
     VocaDBSearchParams,
@@ -48,7 +47,7 @@ if sys.platform == "win32":
             GlobalSystemMediaTransportControlsSessionPlaybackStatus.PAUSED: "一時停止",
         }
     except ImportError as e:
-        safe_print(f"[警告] winrt.windows.media.control の読み込みに失敗しました: {e}")
+        print(f"[警告] winrt.windows.media.control の読み込みに失敗しました: {e}")
 
 ALLOWED_EXTERNAL_HOSTS = frozenset({
     "youtu.be",
@@ -64,6 +63,43 @@ ALLOWED_EXTERNAL_HOSTS = frozenset({
 
 WINDOW_TITLE = "VocaDB Random Play"
 
+
+def configure_console_encoding() -> None:
+    """Windows / PyInstaller 環境で cp932 出力時の UnicodeEncodeError を防ぐ"""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            try:
+                stream.reconfigure(errors="replace")
+            except Exception:
+                pass
+
+
+def safe_print(*args, **kwargs) -> None:
+    """stdout が None (--windowed) や cp932 の環境でも例外を出さずにログ出力する"""
+    target = kwargs.get("file", sys.stdout)
+    if target is None:
+        return
+    try:
+        print(*args, **kwargs)
+    except UnicodeEncodeError:
+        sep = kwargs.get("sep", " ")
+        end = kwargs.get("end", "\n")
+        flush = kwargs.get("flush", False)
+        text = sep.join(str(a) for a in args) + end
+        encoding = getattr(target, "encoding", None) or "utf-8"
+        safe_text = text.encode(encoding, errors="replace").decode(encoding, errors="replace")
+        try:
+            target.write(safe_text)
+            if flush:
+                target.flush()
+        except Exception:
+            pass
+    except Exception:
+        pass
 
 class PlayerApi:
     def __init__(self, stop_event: threading.Event | None = None):

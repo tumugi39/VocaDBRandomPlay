@@ -6,8 +6,6 @@ import sys
 import threading
 import uuid
 
-from log_utils import safe_print
-
 
 MAX_MYLIST_NAME_LENGTH = 80
 JST = datetime.timezone(datetime.timedelta(hours=9))
@@ -113,7 +111,7 @@ class MylistStore:
             with open(self._path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
             if not isinstance(raw, dict) or not isinstance(raw.get("mylists"), list):
-                safe_print(f"[警告] マイリストファイルの形式が不正です: {self._path}")
+                print(f"[警告] マイリストファイルの形式が不正です: {self._path}")
                 return self._empty_data()
             mylists = []
             for item in raw["mylists"]:
@@ -141,7 +139,7 @@ class MylistStore:
                 })
             return {"version": 1, "mylists": mylists}
         except Exception as e:
-            safe_print(f"[警告] マイリストファイルの読み込みに失敗しました: {e}")
+            print(f"[警告] マイリストファイルの読み込みに失敗しました: {e}")
             return self._empty_data()
 
     def _save_unlocked(self, data: dict) -> None:

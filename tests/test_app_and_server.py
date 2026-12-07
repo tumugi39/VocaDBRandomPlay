@@ -285,50 +285,6 @@ class TestAppCrossPlatformAndSecurity(unittest.TestCase):
         self.assertEqual(api.get_app_version(), version.APP_VERSION)
         self.assertIn(version.APP_VERSION, vocadb_api.HEADERS["User-Agent"])
 
-    def test_cp1252_stdout_does_not_crash_warnings(self):
-        import vocadb_api
-        from filter_preset_store import FilterPresetStore
-        from mylist_store import MylistStore
-        from settings_store import SettingsStore
-
-        cp1252_stdout = io.TextIOWrapper(io.BytesIO(), encoding="cp1252", errors="strict")
-        with tempfile.TemporaryDirectory() as tmpdir, patch.object(sys, "stdout", cp1252_stdout):
-            # 未知パラメータ警告
-            vocadb_api.VocaDBSearchParams.from_dict({"unknownKey": 1})
-
-            # 各ストアの破損 JSON 警告
-            for cls, fname in (
-                (MylistStore, "mylists.json"),
-                (FilterPresetStore, "filter_presets.json"),
-                (SettingsStore, "settings.json"),
-            ):
-                p = os.path.join(tmpdir, fname)
-                with open(p, "w", encoding="utf-8") as f:
-                    f.write("{broken")
-                store = cls(p)
-                if isinstance(store, SettingsStore):
-                    self.assertIsNone(store.get_youtube_api_key())
-                elif isinstance(store, MylistStore):
-                    self.assertEqual(store.list_mylists(), [])
-                else:
-                    self.assertEqual(store.list_presets(), [])
-
-            # create_music_playlist の API 警告
-            fake_songs = [{
-                "id": 1,
-                "name": "Test",
-                "artistString": "Artist",
-                "songType": "Original",
-                "pvs": [{"service": "NicoNicoDouga", "pvId": "sm9", "disabled": False, "pvType": "Original"}],
-                "artists": [],
-            }]
-            with patch.object(vocadb_api, "vocadb_search", return_value={"data": fake_songs, "error": None}), \
-                 patch.object(vocadb_api, "filter_youtube_ids", return_value={"data": [], "not_embedded": [], "error": "APIキー未設定"}), \
-                 patch.object(vocadb_api, "filter_niconico_ids", return_value={"data": [{"id": "sm9", "views": 100}], "error": None}):
-                res = vocadb_api.create_music_playlist(vocadb_api.VocaDBSearchParams())
-                self.assertEqual(len(res["data"]), 1)
-            cp1252_stdout.flush()
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,7 +14,6 @@ from urllib.parse import urlparse, parse_qs
 from dotenv import load_dotenv
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from log_utils import safe_print
 from settings_store import get_effective_youtube_api_key
 from version import USER_AGENT
 
@@ -310,7 +309,7 @@ class VocaDBSearchParams:
 
         unknown_keys = set(params.keys()) - cls.ALLOWED_KEYS
         if unknown_keys:
-            safe_print(f"[警告] 未対応の検索パラメータを無視しました: {sorted(unknown_keys)}")
+            print(f"[警告] 未対応の検索パラメータを無視しました: {sorted(unknown_keys)}")
 
         filtered = {k: v for k, v in params.items() if k in cls.ALLOWED_KEYS}
         return cls(**filtered)
@@ -1626,7 +1625,7 @@ def create_music_playlist(
 
     if api_errors:
         for err in api_errors:
-            safe_print(f"[警告] APIフィルタリング中にエラーが発生しました: {err}")
+            print(f"[警告] APIフィルタリング中にエラーが発生しました: {err}")
         playlist["warnings"] = api_errors
         if not playlist["data"]:
             playlist["error"] = " / ".join(api_errors)
