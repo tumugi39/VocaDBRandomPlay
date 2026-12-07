@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.VocaDBRandomPlay" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#111318</item>
+        <item name="android:statusBarColor">#111318</item>
+        <item name="android:navigationBarColor">#111318</item>
+        <item name="colorPrimary">#39C5BB</item>
+        <item name="colorAccent">#39C5BB</item>
+    </style>
+</resources>
