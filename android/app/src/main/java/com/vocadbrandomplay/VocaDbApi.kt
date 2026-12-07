@@ -282,6 +282,8 @@ class VocaDbApi(
         const val KOTONOHA_AKANE_ID = 40988
         const val KOTONOHA_AOI_ID = 40989
         const val KOTONOHA_COMBINED_ID = 129575
+        // カバー曲の親曲用に登録された非ボカロ曲タグを常に除外する
+        val DEFAULT_EXCLUDED_TAG_IDS: List<Int> = listOf(6751)
 
         val SELECTABLE_VOICEBANKS: List<VoicebankItem> = listOf(
             VoicebankItem("初音ミク", 1),
@@ -888,9 +890,13 @@ class VocaDbApi(
             val effective = if (searchParams.beforeDateIsDateOnly) it.plusDays(1) else it
             baseParams.add("beforeDate" to effective.toString())
         }
-        if (!searchParams.excludedTagIds.isNullOrEmpty()) {
-            for (tid in searchParams.excludedTagIds) {
-                baseParams.add("excludedTagIds[]" to tid.toString())
+        val effectiveExcludedTags = LinkedHashSet<Int>().apply {
+            addAll(DEFAULT_EXCLUDED_TAG_IDS)
+            searchParams.excludedTagIds?.let { addAll(it) }
+        }
+        if (effectiveExcludedTags.isNotEmpty()) {
+            effectiveExcludedTags.forEachIndexed { idx, tid ->
+                baseParams.add("excludedTagIds[$idx]" to tid.toString())
             }
             baseParams.add("childTags" to "true")
         }

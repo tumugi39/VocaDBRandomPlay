@@ -252,7 +252,10 @@ class VocaDbApiTest {
         assertEquals(setOf(1, 2), songs.map { it.getInt("id") }.toSet())
         assertTrue(capturedUrls[0].contains("beforeDate=2024-05-11T00%3A00"))
         assertTrue(capturedUrls[0].contains("pvServices=NicoNicoDouga"))
-        assertTrue(capturedUrls[0].contains("excludedTagIds%5B%5D=100"))
+        assertTrue(capturedUrls[0].contains("excludedTagIds%5B0%5D=6751"))
+        assertTrue(capturedUrls[0].contains("excludedTagIds%5B1%5D=100"))
+        assertFalse(capturedUrls[0].contains("excludedTagIds%5B%5D="))
+        assertTrue(capturedUrls[0].contains("childTags=true"))
     }
 
     @Test
