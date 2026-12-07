@@ -10,6 +10,8 @@ import asyncio
 import urllib.request
 import webbrowser
 from server import run_server
+from mylist_store import MylistStore
+from filter_preset_store import FilterPresetStore
 from vocadb_api import (
     VocaDBSearchParams,
     create_music_playlist,
@@ -39,6 +41,8 @@ class PlayerApi:
         self._window = None
         self._watcher = None
         self._stop_event = stop_event
+        self._mylist_store = MylistStore()
+        self._filter_preset_store = FilterPresetStore()
 
     def _call_cdp(self, method: str, params: dict, timeout: float = 5.0) -> str:
         native = getattr(self._window, "native", None)
@@ -178,6 +182,36 @@ class PlayerApi:
 
     def get_voicebanks(self) -> list[dict]:
         return get_selectable_voicebanks()
+
+    def get_mylists(self) -> list[dict]:
+        return self._mylist_store.list_mylists()
+
+    def create_mylist(self, name: str) -> dict:
+        return self._mylist_store.create_mylist(name)
+
+    def rename_mylist(self, mylist_id: str, new_name: str) -> dict:
+        return self._mylist_store.rename_mylist(mylist_id, new_name)
+
+    def delete_mylist(self, mylist_id: str) -> dict:
+        return self._mylist_store.delete_mylist(mylist_id)
+
+    def set_track_mylists(self, track: dict, mylist_ids: list[str]) -> dict:
+        return self._mylist_store.set_track_mylists(track, mylist_ids)
+
+    def remove_track_from_mylist(self, mylist_id: str, track_key: str) -> dict:
+        return self._mylist_store.remove_track(mylist_id, track_key)
+
+    def get_filter_presets(self) -> list[dict]:
+        return self._filter_preset_store.list_presets()
+
+    def save_filter_preset(self, name: str, params: dict) -> dict:
+        return self._filter_preset_store.save_preset(name, params)
+
+    def update_filter_preset(self, preset_id: str, name: str | None = None, params: dict | None = None) -> dict:
+        return self._filter_preset_store.update_preset(preset_id, name=name, params=params)
+
+    def delete_filter_preset(self, preset_id: str) -> dict:
+        return self._filter_preset_store.delete_preset(preset_id)
 
     def get_new_playlist(self, params: dict | None = None):
         print("プレイリスト取得開始 params: ", params)

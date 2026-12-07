@@ -16,6 +16,12 @@
           <span class="app-title-dot" aria-hidden="true"></span>
           ボカロ曲ランダム再生
         </h1>
+        <div class="header-nav">
+          <button id="open-mylists-button" class="btn btn-secondary btn-sm" type="button">
+            マイリスト
+            <span id="mylists-total-badge" class="nav-count-badge" hidden>0</span>
+          </button>
+        </div>
       </header>
 
       <!-- プレイリスト未設定時 -->
@@ -41,6 +47,10 @@
 
         <div class="filter-summary-card">
           <div class="filter-summary-title">現在の絞り込み条件</div>
+          <div id="idle-presets-row" class="idle-presets-row" hidden>
+            <span class="idle-presets-label">保存済み条件</span>
+            <div id="idle-preset-chips" class="idle-preset-chips"></div>
+          </div>
           <div id="filter-summary" class="filter-summary-grid"></div>
         </div>
       </section>
@@ -119,6 +129,7 @@
             <p id="niconico-views-note" class="views-note" hidden>※ニコニコ動画の再生数は毎日 AM 5:00 時点の情報です</p>
           </div>
           <div id="site-links" class="site-links">
+            <button id="save-to-mylist-button" class="btn btn-mylist btn-sm" type="button" hidden>マイリストに保存</button>
             <button id="open-youtube-button" class="btn btn-secondary btn-sm" type="button" hidden>YouTubeで開く</button>
             <button id="open-nico-button" class="btn btn-secondary btn-sm" type="button" hidden>ニコニコ動画で開く</button>
             <button id="open-vocadb-button" class="btn btn-secondary btn-sm" type="button" hidden>VocaDBで開く</button>
@@ -169,6 +180,32 @@
       <div id="filter-error" class="filter-error-banner" role="alert" hidden></div>
 
       <div class="filter-modal-body">
+        <!-- 保存済み絞り込み条件 -->
+        <section class="filter-section filter-preset-section">
+          <div class="filter-section-header">
+            <span class="filter-section-title">保存済み条件</span>
+          </div>
+          <div class="filter-preset-controls">
+            <select id="filter-preset-select" class="filter-input filter-preset-select" aria-label="保存済み絞り込み条件">
+              <option value="">保存済み条件を選択...</option>
+            </select>
+            <button id="filter-preset-overwrite-button" class="btn btn-secondary btn-sm" type="button" disabled>上書き保存</button>
+            <button id="filter-preset-delete-button" class="btn btn-danger-ghost" type="button" disabled>削除</button>
+          </div>
+          <div id="filter-preset-delete-confirm" class="filter-preset-delete-confirm" hidden>
+            <span id="filter-preset-delete-confirm-text">この保存済み条件を削除しますか？</span>
+            <div class="mylist-delete-confirm-actions">
+              <button id="filter-preset-delete-cancel-button" class="btn btn-secondary btn-sm" type="button">キャンセル</button>
+              <button id="filter-preset-delete-confirm-button" class="btn btn-danger btn-sm" type="button">削除する</button>
+            </div>
+          </div>
+          <div class="inline-create-row">
+            <input id="filter-preset-name-input" class="filter-input" type="text" maxlength="80" placeholder="現在の条件に名前を付けて保存..." autocomplete="off">
+            <button id="filter-preset-save-button" class="btn btn-secondary btn-sm" type="button">新規保存</button>
+          </div>
+          <p id="filter-preset-status" class="filter-preset-status" hidden></p>
+        </section>
+
         <!-- 曲タイプ -->
         <section class="filter-section">
           <div class="filter-section-header">
@@ -283,6 +320,112 @@
         <div class="modal-actions">
           <button id="filter-cancel-button" class="btn btn-secondary btn-sm" type="button">キャンセル</button>
           <button id="filter-apply-button" class="btn btn-primary btn-sm" type="button">適用</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- マイリストに保存モーダル -->
+  <div id="save-mylist-modal" class="modal-backdrop" hidden>
+    <div class="modal-card save-mylist-card" role="dialog" aria-modal="true" aria-labelledby="save-mylist-title">
+      <div class="filter-modal-header">
+        <h4 id="save-mylist-title">マイリストに保存</h4>
+        <button id="save-mylist-close-x" class="modal-close-btn" type="button" aria-label="閉じる" title="閉じる">×</button>
+      </div>
+
+      <div id="save-mylist-error" class="filter-error-banner" role="alert" hidden></div>
+
+      <div class="save-mylist-body">
+        <div class="save-mylist-track-box">
+          <div id="save-mylist-track-title" class="save-mylist-track-title"></div>
+          <div id="save-mylist-track-artist" class="save-mylist-track-artist"></div>
+        </div>
+
+        <div id="save-mylist-empty" class="mylist-empty-note" hidden>
+          マイリストがまだありません。下から新しく作成してください。
+        </div>
+        <div id="save-mylist-list" class="save-mylist-list"></div>
+
+        <div class="inline-create-row">
+          <input id="save-mylist-new-name" class="filter-input" type="text" maxlength="80" placeholder="新しいマイリストを作成..." autocomplete="off">
+          <button id="save-mylist-create-button" class="btn btn-secondary btn-sm" type="button">作成</button>
+        </div>
+      </div>
+
+      <div class="filter-modal-footer save-mylist-footer">
+        <div class="modal-actions">
+          <button id="save-mylist-cancel-button" class="btn btn-secondary btn-sm" type="button">キャンセル</button>
+          <button id="save-mylist-apply-button" class="btn btn-primary btn-sm" type="button">保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- マイリスト管理モーダル（2ペイン） -->
+  <div id="mylist-manager-modal" class="modal-backdrop" hidden>
+    <div class="modal-card mylist-manager-card" role="dialog" aria-modal="true" aria-labelledby="mylist-manager-title">
+      <div class="filter-modal-header">
+        <h4 id="mylist-manager-title">マイリスト</h4>
+        <button id="mylist-manager-close-x" class="modal-close-btn" type="button" aria-label="閉じる" title="閉じる">×</button>
+      </div>
+
+      <div id="mylist-manager-error" class="filter-error-banner" role="alert" hidden></div>
+
+      <div class="mylist-manager-body">
+        <!-- 左ペイン：マイリスト一覧 -->
+        <div class="mylist-sidebar">
+          <div class="inline-create-row">
+            <input id="mylist-create-input" class="filter-input" type="text" maxlength="80" placeholder="新しいマイリスト名..." autocomplete="off">
+            <button id="mylist-create-button" class="btn btn-secondary btn-sm" type="button">作成</button>
+          </div>
+          <div id="mylist-sidebar-empty" class="mylist-empty-note" hidden>
+            マイリストがありません。上のフォームから作成してください。
+          </div>
+          <ul id="mylist-sidebar-list" class="mylist-sidebar-list"></ul>
+        </div>
+
+        <!-- 右ペイン：選択中マイリストの楽曲一覧 -->
+        <div class="mylist-detail">
+          <div id="mylist-detail-empty" class="mylist-detail-empty">
+            マイリストを選択するか、左から新規作成してください。
+          </div>
+
+          <div id="mylist-detail-content" class="mylist-detail-content" hidden>
+            <div class="mylist-detail-header">
+              <div id="mylist-title-view" class="mylist-title-view">
+                <h5 id="mylist-detail-title" class="mylist-detail-title"></h5>
+                <span id="mylist-detail-count" class="character-count-badge">0曲</span>
+              </div>
+
+              <div id="mylist-rename-form" class="mylist-rename-form" hidden>
+                <input id="mylist-rename-input" class="filter-input" type="text" maxlength="80" autocomplete="off">
+                <button id="mylist-rename-save-button" class="btn btn-primary btn-sm" type="button">保存</button>
+                <button id="mylist-rename-cancel-button" class="btn btn-secondary btn-sm" type="button">キャンセル</button>
+              </div>
+
+              <div class="mylist-detail-actions">
+                <button id="mylist-play-order-button" class="btn btn-primary btn-sm" type="button">順番に再生</button>
+                <button id="mylist-play-shuffle-button" class="btn btn-secondary btn-sm" type="button">シャッフル再生</button>
+                <button id="mylist-rename-button" class="btn btn-secondary btn-sm" type="button">名前変更</button>
+                <button id="mylist-delete-button" class="btn btn-danger-ghost" type="button">削除</button>
+              </div>
+            </div>
+
+            <div id="mylist-delete-confirm" class="mylist-delete-confirm" hidden>
+              <span id="mylist-delete-confirm-text">このマイリストを削除しますか？</span>
+              <div class="mylist-delete-confirm-actions">
+                <button id="mylist-delete-cancel-button" class="btn btn-secondary btn-sm" type="button">キャンセル</button>
+                <button id="mylist-delete-confirm-button" class="btn btn-danger btn-sm" type="button">削除する</button>
+              </div>
+            </div>
+
+            <div class="mylist-tracks-scroll">
+              <div id="mylist-tracks-empty" class="mylist-empty-note" hidden>
+                このマイリストにはまだ楽曲がありません。再生中の画面から「マイリストに保存」で追加できます。
+              </div>
+              <ul id="mylist-tracks-list" class="mylist-tracks-list"></ul>
+            </div>
+          </div>
         </div>
       </div>
     </div>

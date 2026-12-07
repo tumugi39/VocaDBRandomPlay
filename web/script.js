@@ -23,6 +23,66 @@ const nativeApi = {
         }
         return Promise.resolve([]);
     },
+    getMylists() {
+        if (this.isAvailable() && window.pywebview.api.get_mylists) {
+            return window.pywebview.api.get_mylists();
+        }
+        return Promise.resolve([]);
+    },
+    createMylist(name) {
+        if (this.isAvailable() && window.pywebview.api.create_mylist) {
+            return window.pywebview.api.create_mylist(name);
+        }
+        return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
+    },
+    renameMylist(mylistId, newName) {
+        if (this.isAvailable() && window.pywebview.api.rename_mylist) {
+            return window.pywebview.api.rename_mylist(mylistId, newName);
+        }
+        return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
+    },
+    deleteMylist(mylistId) {
+        if (this.isAvailable() && window.pywebview.api.delete_mylist) {
+            return window.pywebview.api.delete_mylist(mylistId);
+        }
+        return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
+    },
+    setTrackMylists(track, mylistIds) {
+        if (this.isAvailable() && window.pywebview.api.set_track_mylists) {
+            return window.pywebview.api.set_track_mylists(track, mylistIds);
+        }
+        return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
+    },
+    removeTrackFromMylist(mylistId, trackKey) {
+        if (this.isAvailable() && window.pywebview.api.remove_track_from_mylist) {
+            return window.pywebview.api.remove_track_from_mylist(mylistId, trackKey);
+        }
+        return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
+    },
+    getFilterPresets() {
+        if (this.isAvailable() && window.pywebview.api.get_filter_presets) {
+            return window.pywebview.api.get_filter_presets();
+        }
+        return Promise.resolve([]);
+    },
+    saveFilterPreset(name, params) {
+        if (this.isAvailable() && window.pywebview.api.save_filter_preset) {
+            return window.pywebview.api.save_filter_preset(name, params);
+        }
+        return Promise.resolve({ ok: false, error: "絞り込み条件保存APIが利用できません" });
+    },
+    updateFilterPreset(presetId, name = null, params = null) {
+        if (this.isAvailable() && window.pywebview.api.update_filter_preset) {
+            return window.pywebview.api.update_filter_preset(presetId, name, params);
+        }
+        return Promise.resolve({ ok: false, error: "絞り込み条件保存APIが利用できません" });
+    },
+    deleteFilterPreset(presetId) {
+        if (this.isAvailable() && window.pywebview.api.delete_filter_preset) {
+            return window.pywebview.api.delete_filter_preset(presetId);
+        }
+        return Promise.resolve({ ok: false, error: "絞り込み条件保存APIが利用できません" });
+    },
     getNewPlaylist(params) {
         return window.pywebview.api.get_new_playlist(params);
     },
@@ -116,6 +176,7 @@ let playlistGeneration = 0; // プレイリスト世代管理（古い非同期�
 let currentCheckPromise = null; // トラック確認の直列実行用
 let lastNicoCheckTime = 0; // ニコニコ動画APIの連続アクセス間隔制御用
 let isAdvancing = false; // nextSong() の多重実行防止用
+let isLoadingPlaylist = false; // プレイリスト取得・初期確認中の操作ロック用
 let nicoClickTimerId = null; // ニコニコ再生クリック用 setTimeout ハンドル
 let nicoManualFallbackTimerId = null; // ニコニコ手動再生移行用 setTimeout ハンドル
 let isNicoAwaitingManualStart = false; // タイムアウト後の手動再生開始待機中フラグ
@@ -179,12 +240,26 @@ let draftArtistFilterMode = "OR";
 let draftArtistMatchMode = "partial";
 let draftViewsFilterMode = "OR";
 
+// マイリスト状態
+let mylistsCache = [];
+let selectedMylistId = null;
+let activePlaylistSourceLabel = null;
+let saveModalTargetTrack = null;
+let saveModalCheckedIds = new Set();
+
+// 保存済み絞り込み条件（プリセット）状態
+let filterPresetsCache = [];
+let activeFilterPresetId = null;
+let draftSelectedPresetId = "";
+
 // --- DOM 要素参照 ---
 const idlePanel = document.getElementById("idle-panel");
 const playerPanel = document.getElementById("player-panel");
 const statusBanner = document.getElementById("status-banner");
 const statusText = document.getElementById("status-text");
 const filterSummaryElement = document.getElementById("filter-summary");
+const idlePresetsRow = document.getElementById("idle-presets-row");
+const idlePresetChips = document.getElementById("idle-preset-chips");
 
 const playButton = document.getElementById("play-button");
 const filterButton = document.getElementById("filter-button");
@@ -214,7 +289,50 @@ const niconicoViewsNote = document.getElementById("niconico-views-note");
 const openYoutubeButton = document.getElementById("open-youtube-button");
 const openNicoButton = document.getElementById("open-nico-button");
 const openVocadbButton = document.getElementById("open-vocadb-button");
+const saveToMylistButton = document.getElementById("save-to-mylist-button");
 const vocadbReportNote = document.getElementById("vocadb-report-note");
+
+const openMylistsButton = document.getElementById("open-mylists-button");
+const mylistsTotalBadge = document.getElementById("mylists-total-badge");
+
+const saveMylistModal = document.getElementById("save-mylist-modal");
+const saveMylistCloseX = document.getElementById("save-mylist-close-x");
+const saveMylistError = document.getElementById("save-mylist-error");
+const saveMylistTrackTitle = document.getElementById("save-mylist-track-title");
+const saveMylistTrackArtist = document.getElementById("save-mylist-track-artist");
+const saveMylistEmpty = document.getElementById("save-mylist-empty");
+const saveMylistList = document.getElementById("save-mylist-list");
+const saveMylistNewNameInput = document.getElementById("save-mylist-new-name");
+const saveMylistCreateButton = document.getElementById("save-mylist-create-button");
+const saveMylistCancelButton = document.getElementById("save-mylist-cancel-button");
+const saveMylistApplyButton = document.getElementById("save-mylist-apply-button");
+
+const mylistManagerModal = document.getElementById("mylist-manager-modal");
+const mylistManagerCloseX = document.getElementById("mylist-manager-close-x");
+const mylistManagerError = document.getElementById("mylist-manager-error");
+const mylistCreateInput = document.getElementById("mylist-create-input");
+const mylistCreateButton = document.getElementById("mylist-create-button");
+const mylistSidebarEmpty = document.getElementById("mylist-sidebar-empty");
+const mylistSidebarList = document.getElementById("mylist-sidebar-list");
+const mylistDetailEmpty = document.getElementById("mylist-detail-empty");
+const mylistDetailContent = document.getElementById("mylist-detail-content");
+const mylistTitleView = document.getElementById("mylist-title-view");
+const mylistDetailTitle = document.getElementById("mylist-detail-title");
+const mylistDetailCount = document.getElementById("mylist-detail-count");
+const mylistRenameForm = document.getElementById("mylist-rename-form");
+const mylistRenameInput = document.getElementById("mylist-rename-input");
+const mylistRenameSaveButton = document.getElementById("mylist-rename-save-button");
+const mylistRenameCancelButton = document.getElementById("mylist-rename-cancel-button");
+const mylistPlayOrderButton = document.getElementById("mylist-play-order-button");
+const mylistPlayShuffleButton = document.getElementById("mylist-play-shuffle-button");
+const mylistRenameButton = document.getElementById("mylist-rename-button");
+const mylistDeleteButton = document.getElementById("mylist-delete-button");
+const mylistDeleteConfirm = document.getElementById("mylist-delete-confirm");
+const mylistDeleteConfirmText = document.getElementById("mylist-delete-confirm-text");
+const mylistDeleteCancelButton = document.getElementById("mylist-delete-cancel-button");
+const mylistDeleteConfirmButton = document.getElementById("mylist-delete-confirm-button");
+const mylistTracksEmpty = document.getElementById("mylist-tracks-empty");
+const mylistTracksList = document.getElementById("mylist-tracks-list");
 
 const playlistStatusElement = document.getElementById("playlist-status");
 const playlistEmptyElement = document.getElementById("playlist-empty");
@@ -228,6 +346,16 @@ const confirmDeleteButton = document.getElementById("confirm-delete-button");
 const filterModal = document.getElementById("filter-modal");
 const filterCloseXButton = document.getElementById("filter-close-x");
 const filterErrorElement = document.getElementById("filter-error");
+const filterPresetSelect = document.getElementById("filter-preset-select");
+const filterPresetOverwriteButton = document.getElementById("filter-preset-overwrite-button");
+const filterPresetDeleteButton = document.getElementById("filter-preset-delete-button");
+const filterPresetDeleteConfirm = document.getElementById("filter-preset-delete-confirm");
+const filterPresetDeleteConfirmText = document.getElementById("filter-preset-delete-confirm-text");
+const filterPresetDeleteCancelButton = document.getElementById("filter-preset-delete-cancel-button");
+const filterPresetDeleteConfirmButton = document.getElementById("filter-preset-delete-confirm-button");
+const filterPresetNameInput = document.getElementById("filter-preset-name-input");
+const filterPresetSaveButton = document.getElementById("filter-preset-save-button");
+const filterPresetStatus = document.getElementById("filter-preset-status");
 const songTypeCheckboxes = Array.from(document.querySelectorAll('input[name="songType"]'));
 const characterSelectedCountElement = document.getElementById("character-selected-count");
 const characterClearButton = document.getElementById("character-clear-button");
@@ -272,6 +400,24 @@ function setStatusMessage(message) {
         statusBanner.hidden = false;
     } else {
         statusBanner.hidden = true;
+    }
+}
+
+function setPlaylistLoadingState(loading) {
+    isLoadingPlaylist = Boolean(loading);
+    if (playButton) playButton.disabled = isLoadingPlaylist;
+    if (filterButton) filterButton.disabled = isLoadingPlaylist;
+    if (openMylistsButton) openMylistsButton.disabled = isLoadingPlaylist;
+    if (idlePresetChips) {
+        const chips = idlePresetChips.querySelectorAll(".idle-preset-chip");
+        for (const chip of chips) {
+            chip.disabled = isLoadingPlaylist;
+        }
+    }
+    if (isLoadingPlaylist) {
+        if (filterModal && !filterModal.hidden) closeFilterModal();
+        if (mylistManagerModal && !mylistManagerModal.hidden) closeMylistManagerModal();
+        if (saveMylistModal && !saveMylistModal.hidden) closeSaveMylistModal();
     }
 }
 
@@ -475,9 +621,10 @@ function renderPlaylist() {
     playlistListElement.hidden = false;
     if (clearPlaylistButton) clearPlaylistButton.hidden = false;
 
+    const statusPrefix = activePlaylistSourceLabel ? `${activePlaylistSourceLabel}・` : "";
     playlistStatusElement.textContent = isAllChecked
-        ? `全 ${verifiedCount} 曲（確認完了）`
-        : `確認済み ${verifiedCount} 曲（確認中...）`;
+        ? `${statusPrefix}全 ${verifiedCount} 曲（確認完了）`
+        : `${statusPrefix}確認済み ${verifiedCount} 曲（確認中...）`;
 
     playlistListElement.innerHTML = "";
     for (let i = 0; i < verifiedCount; i++) {
@@ -711,6 +858,7 @@ async function startPlaylist(params = currentFilterParams) {
     }
 
     const gen = ++playlistGeneration;
+    activePlaylistSourceLabel = null;
     clearNicoClickTimer();
     stopSeekbarPolling();
     currentPlayToken++;
@@ -721,7 +869,7 @@ async function startPlaylist(params = currentFilterParams) {
     isPlaying = false;
     isPaused = false;
     if (nextButton) nextButton.disabled = false;
-    if (playButton) playButton.disabled = true;
+    setPlaylistLoadingState(true);
     setStatusMessage("VocaDB からプレイリストを取得しています...");
     renderPlaylist();
 
@@ -764,7 +912,7 @@ async function startPlaylist(params = currentFilterParams) {
     } finally {
         if (gen === playlistGeneration) {
             setStatusMessage(null);
-            if (playButton) playButton.disabled = false;
+            setPlaylistLoadingState(false);
         }
     }
 }
@@ -803,17 +951,19 @@ function clearPlaylist() {
     currentIndex = 0;
     finalCheckIndex = -1;
     isAllChecked = false;
+    activePlaylistSourceLabel = null;
 
     updateSeekbarVisual(0, 0);
     updatePlayPauseButtonVisual();
     renderSongTypeBadge(null);
     renderSongViews(null);
+    updateSaveToMylistButton();
     if (vocadbReportNote) vocadbReportNote.hidden = true;
     setStatusMessage(null);
 
     if (playerPanel) playerPanel.hidden = true;
     if (idlePanel) idlePanel.hidden = false;
-    if (playButton) playButton.disabled = false;
+    setPlaylistLoadingState(false);
     if (nextButton) nextButton.disabled = false;
     if (prevButton) prevButton.disabled = true;
 
@@ -1060,6 +1210,7 @@ function playCurrentSong() {
     if (openNicoButton) openNicoButton.hidden = !song.niconico_videoId;
     if (openVocadbButton) openVocadbButton.hidden = song.songId == null;
     if (vocadbReportNote) vocadbReportNote.hidden = song.songId == null;
+    updateSaveToMylistButton();
     renderSongViews(song);
 
     isPlaying = true;
@@ -1133,6 +1284,20 @@ async function seekTo(seconds) {
 }
 
 // --- YouTube IFrame API ---
+function disableYouTubeCaptions(player) {
+    if (!player || typeof player.unloadModule !== "function") return;
+    try {
+        player.unloadModule("captions");
+    } catch (_) {
+        // 字幕モジュール未ロード時は無視
+    }
+    try {
+        player.unloadModule("cc");
+    } catch (_) {
+        // 旧字幕モジュール未ロード時は無視
+    }
+}
+
 function onYouTubeIframeAPIReady() {
     isYtAPIReady = true;
     if (pendingYouTubeId) {
@@ -1154,19 +1319,28 @@ function createYouTubePlayer() {
             disablekb: 1,
             rel: 0,
             modestbranding: 1,
+            cc_load_policy: 0,
+            iv_load_policy: 3,
         },
         events: {
             onReady: () => {
                 isYtReady = true;
+                disableYouTubeCaptions(ytPlayer);
                 if (pendingYouTubeId) {
                     ytPlayer.loadVideoById(pendingYouTubeId);
                     pendingYouTubeId = null;
                 }
             },
+            onApiChange: () => {
+                disableYouTubeCaptions(ytPlayer);
+            },
             onStateChange: (event) => {
                 if (event.data === YT.PlayerState.PLAYING) {
+                    disableYouTubeCaptions(ytPlayer);
                     isPaused = false;
                     updatePlayPauseButtonVisual();
+                } else if (typeof YT !== "undefined" && event.data === YT.PlayerState.CUED) {
+                    disableYouTubeCaptions(ytPlayer);
                 } else if (event.data === YT.PlayerState.PAUSED) {
                     isPaused = true;
                     updatePlayPauseButtonVisual();
@@ -1595,7 +1769,90 @@ async function loadVoicebanks() {
     return voicebanksLoadPromise;
 }
 
-function syncFilterModalFromParams(params) {
+function setFilterPresetStatus(message) {
+    if (!filterPresetStatus) return;
+    if (message) {
+        filterPresetStatus.textContent = message;
+        filterPresetStatus.hidden = false;
+    } else {
+        filterPresetStatus.textContent = "";
+        filterPresetStatus.hidden = true;
+    }
+}
+
+function renderIdlePresetChips() {
+    if (!idlePresetsRow || !idlePresetChips) return;
+    idlePresetChips.innerHTML = "";
+    if (filterPresetsCache.length === 0) {
+        idlePresetsRow.hidden = true;
+        return;
+    }
+    idlePresetsRow.hidden = false;
+    for (const preset of filterPresetsCache) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = preset.id === activeFilterPresetId ? "idle-preset-chip active" : "idle-preset-chip";
+        btn.textContent = preset.name;
+        btn.disabled = isLoadingPlaylist;
+        btn.addEventListener("click", () => {
+            if (isLoadingPlaylist) return;
+            currentFilterParams = cloneFilterParams(preset.params);
+            activeFilterPresetId = preset.id;
+            renderFilterSummary();
+            renderIdlePresetChips();
+        });
+        idlePresetChips.appendChild(btn);
+    }
+}
+
+function renderFilterPresetSelect() {
+    if (!filterPresetSelect) return;
+    if (draftSelectedPresetId && !filterPresetsCache.some((p) => p.id === draftSelectedPresetId)) {
+        draftSelectedPresetId = "";
+    }
+    filterPresetSelect.innerHTML = "";
+    const defaultOpt = document.createElement("option");
+    defaultOpt.value = "";
+    defaultOpt.textContent = filterPresetsCache.length > 0
+        ? "保存済み条件を選択..."
+        : "保存済み条件はありません";
+    filterPresetSelect.appendChild(defaultOpt);
+
+    for (const preset of filterPresetsCache) {
+        const opt = document.createElement("option");
+        opt.value = preset.id;
+        opt.textContent = preset.name;
+        filterPresetSelect.appendChild(opt);
+    }
+    filterPresetSelect.value = draftSelectedPresetId;
+
+    const hasSelected = Boolean(draftSelectedPresetId);
+    if (filterPresetOverwriteButton) filterPresetOverwriteButton.disabled = !hasSelected;
+    if (filterPresetDeleteButton) filterPresetDeleteButton.disabled = !hasSelected;
+    if (!hasSelected && filterPresetDeleteConfirm) {
+        filterPresetDeleteConfirm.hidden = true;
+    }
+}
+
+async function loadFilterPresets() {
+    try {
+        await nativeApi.waitUntilReady();
+        const list = await nativeApi.getFilterPresets();
+        if (Array.isArray(list)) {
+            filterPresetsCache = list;
+            if (activeFilterPresetId && !filterPresetsCache.some((p) => p.id === activeFilterPresetId)) {
+                activeFilterPresetId = null;
+            }
+            renderIdlePresetChips();
+            renderFilterPresetSelect();
+        }
+    } catch (e) {
+        console.error("保存済み絞り込み条件の読み込みに失敗しました:", e);
+    }
+    return filterPresetsCache;
+}
+
+function syncFilterModalFromParams(params, { preservePresetSelection = false } = {}) {
     const selectedTypes = new Set(params.songTypes || DEFAULT_FILTER_PARAMS.songTypes);
     for (const cb of songTypeCheckboxes) {
         cb.checked = selectedTypes.has(cb.value);
@@ -1614,6 +1871,11 @@ function syncFilterModalFromParams(params) {
     if (filterNicoMaxInput) filterNicoMaxInput.value = params.max_views?.NicoNicoDouga != null ? String(params.max_views.NicoNicoDouga) : "";
     if (characterSearchInput) characterSearchInput.value = "";
 
+    if (!preservePresetSelection) {
+        draftSelectedPresetId = "";
+        renderFilterPresetSelect();
+    }
+
     setFilterError(null);
     updateFilterModeButtons();
     updateCharacterSelectionUI();
@@ -1622,9 +1884,15 @@ function syncFilterModalFromParams(params) {
 }
 
 async function openFilterModal() {
-    if (!filterModal) return;
-    syncFilterModalFromParams(currentFilterParams);
+    if (!filterModal || isLoadingPlaylist) return;
+    draftSelectedPresetId = activeFilterPresetId || "";
+    syncFilterModalFromParams(currentFilterParams, { preservePresetSelection: true });
+    if (filterPresetNameInput) filterPresetNameInput.value = "";
+    if (filterPresetDeleteConfirm) filterPresetDeleteConfirm.hidden = true;
+    setFilterPresetStatus(null);
     filterModal.hidden = false;
+    await loadFilterPresets();
+    renderFilterPresetSelect();
     if (voicebankList.length === 0) {
         await loadVoicebanks();
         updateCharacterSelectionUI();
@@ -1634,6 +1902,8 @@ async function openFilterModal() {
 function closeFilterModal() {
     if (!filterModal) return;
     setFilterError(null);
+    setFilterPresetStatus(null);
+    if (filterPresetDeleteConfirm) filterPresetDeleteConfirm.hidden = true;
     filterModal.hidden = true;
 }
 
@@ -1651,79 +1921,135 @@ function parseOptionalNonNegativeInt(inputEl, label) {
     return { ok: true, value: num };
 }
 
-function applyFilterModal() {
-    setFilterError(null);
-
+function collectValidatedFilterForm() {
     const selectedSongTypes = songTypeCheckboxes
         .filter((cb) => cb.checked)
         .map((cb) => cb.value);
     if (selectedSongTypes.length === 0) {
-        setFilterError("曲タイプを1つ以上選択してください。");
-        return false;
+        return { ok: false, error: "曲タイプを1つ以上選択してください。" };
     }
 
     const afterDate = filterAfterDateInput?.value?.trim() || null;
     const beforeDate = filterBeforeDateInput?.value?.trim() || null;
     if (afterDate && beforeDate && afterDate > beforeDate) {
-        setFilterError("投稿期間の開始日は終了日以前を指定してください。");
-        return false;
+        return { ok: false, error: "投稿期間の開始日は終了日以前を指定してください。" };
     }
 
     const ytMin = parseOptionalNonNegativeInt(filterYtMinInput, "YouTube の最低再生数");
-    if (!ytMin.ok) {
-        setFilterError(ytMin.error);
-        return false;
-    }
+    if (!ytMin.ok) return { ok: false, error: ytMin.error };
     const ytMax = parseOptionalNonNegativeInt(filterYtMaxInput, "YouTube の最高再生数");
-    if (!ytMax.ok) {
-        setFilterError(ytMax.error);
-        return false;
-    }
+    if (!ytMax.ok) return { ok: false, error: ytMax.error };
     if (ytMin.value != null && ytMax.value != null && ytMin.value > ytMax.value) {
-        setFilterError("YouTube の最低再生数は最高再生数以下を指定してください。");
-        return false;
+        return { ok: false, error: "YouTube の最低再生数は最高再生数以下を指定してください。" };
     }
 
     const nicoMin = parseOptionalNonNegativeInt(filterNicoMinInput, "ニコニコ動画の最低再生数");
-    if (!nicoMin.ok) {
-        setFilterError(nicoMin.error);
-        return false;
-    }
+    if (!nicoMin.ok) return { ok: false, error: nicoMin.error };
     const nicoMax = parseOptionalNonNegativeInt(filterNicoMaxInput, "ニコニコ動画の最高再生数");
-    if (!nicoMax.ok) {
-        setFilterError(nicoMax.error);
-        return false;
-    }
+    if (!nicoMax.ok) return { ok: false, error: nicoMax.error };
     if (nicoMin.value != null && nicoMax.value != null && nicoMin.value > nicoMax.value) {
-        setFilterError("ニコニコ動画の最低再生数は最高再生数以下を指定してください。");
-        return false;
+        return { ok: false, error: "ニコニコ動画の最低再生数は最高再生数以下を指定してください。" };
     }
 
-    // CSV 順を保って artistId 配列を構築
     const orderedArtistIds = voicebankList.length > 0
         ? voicebankList.filter((vb) => draftSelectedArtistIds.has(vb.id)).map((vb) => vb.id)
         : Array.from(draftSelectedArtistIds);
 
-    currentFilterParams = {
-        ...currentFilterParams,
-        songTypes: selectedSongTypes,
-        artistId: orderedArtistIds.length > 0 ? orderedArtistIds : null,
-        artistFilterMode: draftArtistFilterMode,
-        artistMatchMode: draftArtistMatchMode,
-        afterDate,
-        beforeDate,
-        min_views: { Youtube: ytMin.value, NicoNicoDouga: nicoMin.value },
-        max_views: { Youtube: ytMax.value, NicoNicoDouga: nicoMax.value },
-        viewsFilterMode: draftViewsFilterMode,
+    return {
+        ok: true,
+        params: {
+            ...currentFilterParams,
+            songTypes: selectedSongTypes,
+            artistId: orderedArtistIds.length > 0 ? orderedArtistIds : null,
+            artistFilterMode: draftArtistFilterMode,
+            artistMatchMode: draftArtistMatchMode,
+            afterDate,
+            beforeDate,
+            min_views: { Youtube: ytMin.value, NicoNicoDouga: nicoMin.value },
+            max_views: { Youtube: ytMax.value, NicoNicoDouga: nicoMax.value },
+            viewsFilterMode: draftViewsFilterMode,
+        },
     };
+}
 
+function applyFilterModal() {
+    setFilterError(null);
+    const collected = collectValidatedFilterForm();
+    if (!collected.ok) {
+        setFilterError(collected.error);
+        return false;
+    }
+
+    currentFilterParams = collected.params;
+    activeFilterPresetId = draftSelectedPresetId || null;
     renderFilterSummary();
+    renderIdlePresetChips();
     closeFilterModal();
     return true;
 }
 
+async function saveNewFilterPreset() {
+    if (!filterPresetNameInput) return;
+    setFilterError(null);
+    setFilterPresetStatus(null);
+
+    const name = String(filterPresetNameInput.value || "").trim();
+    if (!name) {
+        setFilterError("保存する条件名を入力してください。");
+        return;
+    }
+    const collected = collectValidatedFilterForm();
+    if (!collected.ok) {
+        setFilterError(collected.error);
+        return;
+    }
+
+    const res = await nativeApi.saveFilterPreset(name, collected.params);
+    if (!res || !res.ok) {
+        setFilterError(res?.error || "絞り込み条件の保存に失敗しました。");
+        return;
+    }
+    if (Array.isArray(res.presets)) filterPresetsCache = res.presets;
+    if (res.preset && res.preset.id) {
+        draftSelectedPresetId = res.preset.id;
+    }
+    filterPresetNameInput.value = "";
+    renderFilterPresetSelect();
+    renderIdlePresetChips();
+    setFilterPresetStatus(`「${name}」を保存しました。`);
+}
+
+async function overwriteSelectedFilterPreset() {
+    if (!draftSelectedPresetId) return;
+    setFilterError(null);
+    setFilterPresetStatus(null);
+
+    const collected = collectValidatedFilterForm();
+    if (!collected.ok) {
+        setFilterError(collected.error);
+        return;
+    }
+
+    const res = await nativeApi.updateFilterPreset(draftSelectedPresetId, null, collected.params);
+    if (!res || !res.ok) {
+        setFilterError(res?.error || "絞り込み条件の上書き保存に失敗しました。");
+        return;
+    }
+    if (Array.isArray(res.presets)) filterPresetsCache = res.presets;
+    if (activeFilterPresetId === draftSelectedPresetId) {
+        currentFilterParams = cloneFilterParams(collected.params);
+        renderFilterSummary();
+    }
+    renderFilterPresetSelect();
+    renderIdlePresetChips();
+    const targetName = res.preset?.name || "選択中の条件";
+    setFilterPresetStatus(`「${targetName}」を上書き保存しました。`);
+}
+
 function resetFilterModalForm() {
-    syncFilterModalFromParams(DEFAULT_FILTER_PARAMS);
+    setFilterPresetStatus(null);
+    if (filterPresetDeleteConfirm) filterPresetDeleteConfirm.hidden = true;
+    syncFilterModalFromParams(DEFAULT_FILTER_PARAMS, { preservePresetSelection: false });
 }
 
 if (filterButton && filterModal) {
@@ -1742,6 +2068,67 @@ if (filterApplyButton) {
 }
 if (filterResetButton) {
     filterResetButton.addEventListener("click", () => resetFilterModalForm());
+}
+if (filterPresetSelect) {
+    filterPresetSelect.addEventListener("change", () => {
+        draftSelectedPresetId = filterPresetSelect.value || "";
+        setFilterPresetStatus(null);
+        if (filterPresetDeleteConfirm) filterPresetDeleteConfirm.hidden = true;
+        renderFilterPresetSelect();
+        const preset = filterPresetsCache.find((p) => p.id === draftSelectedPresetId);
+        if (preset) {
+            syncFilterModalFromParams(preset.params, { preservePresetSelection: true });
+        }
+    });
+}
+if (filterPresetSaveButton) {
+    filterPresetSaveButton.addEventListener("click", () => saveNewFilterPreset());
+}
+if (filterPresetNameInput) {
+    filterPresetNameInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            saveNewFilterPreset();
+        }
+    });
+}
+if (filterPresetOverwriteButton) {
+    filterPresetOverwriteButton.addEventListener("click", () => overwriteSelectedFilterPreset());
+}
+if (filterPresetDeleteButton) {
+    filterPresetDeleteButton.addEventListener("click", () => {
+        const preset = filterPresetsCache.find((p) => p.id === draftSelectedPresetId);
+        if (!preset || !filterPresetDeleteConfirm) return;
+        setFilterError(null);
+        setFilterPresetStatus(null);
+        if (filterPresetDeleteConfirmText) {
+            filterPresetDeleteConfirmText.textContent = `保存済み条件「${preset.name}」を削除しますか？`;
+        }
+        filterPresetDeleteConfirm.hidden = false;
+    });
+}
+if (filterPresetDeleteCancelButton) {
+    filterPresetDeleteCancelButton.addEventListener("click", () => {
+        if (filterPresetDeleteConfirm) filterPresetDeleteConfirm.hidden = true;
+    });
+}
+if (filterPresetDeleteConfirmButton) {
+    filterPresetDeleteConfirmButton.addEventListener("click", async () => {
+        if (!draftSelectedPresetId) return;
+        const deletingId = draftSelectedPresetId;
+        const res = await nativeApi.deleteFilterPreset(deletingId);
+        if (!res || !res.ok) {
+            setFilterError(res?.error || "絞り込み条件の削除に失敗しました。");
+            return;
+        }
+        if (Array.isArray(res.presets)) filterPresetsCache = res.presets;
+        if (activeFilterPresetId === deletingId) activeFilterPresetId = null;
+        draftSelectedPresetId = "";
+        if (filterPresetDeleteConfirm) filterPresetDeleteConfirm.hidden = true;
+        renderFilterPresetSelect();
+        renderIdlePresetChips();
+        setFilterPresetStatus("保存済み条件を削除しました。");
+    });
 }
 if (characterClearButton) {
     characterClearButton.addEventListener("click", () => {
@@ -1804,9 +2191,632 @@ if (filterModal) {
 }
 if (typeof document !== "undefined" && document.addEventListener) {
     document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && filterModal && !filterModal.hidden) {
+        if (event.key !== "Escape") return;
+        if (saveMylistModal && !saveMylistModal.hidden) {
+            closeSaveMylistModal();
+        } else if (mylistManagerModal && !mylistManagerModal.hidden) {
+            closeMylistManagerModal();
+        } else if (filterModal && !filterModal.hidden) {
             closeFilterModal();
         }
+    });
+}
+
+// --- マイリスト機能（複数マイリスト保存・管理・アプリ内再生） ---
+function getTrackKey(track) {
+    if (!track) return null;
+    if (track.trackKey) return String(track.trackKey);
+    if (track.songId != null && track.songId !== "") return `song:${Number(track.songId)}`;
+    if (track.youtube_videoId) return `yt:${String(track.youtube_videoId).trim()}`;
+    if (track.niconico_videoId) return `nico:${String(track.niconico_videoId).trim()}`;
+    return null;
+}
+
+function getMylistIdsContainingTrack(track) {
+    const key = getTrackKey(track);
+    if (!key) return [];
+    return mylistsCache
+        .filter((ml) => Array.isArray(ml.tracks) && ml.tracks.some((tr) => getTrackKey(tr) === key))
+        .map((ml) => ml.id);
+}
+
+function updateMylistsBadge() {
+    if (!mylistsTotalBadge) return;
+    const count = mylistsCache.length;
+    mylistsTotalBadge.textContent = String(count);
+    mylistsTotalBadge.hidden = count === 0;
+}
+
+function updateSaveToMylistButton() {
+    if (!saveToMylistButton) return;
+    const song = playlist[currentIndex];
+    if (!song || !getTrackKey(song)) {
+        saveToMylistButton.hidden = true;
+        saveToMylistButton.classList.remove("saved");
+        return;
+    }
+    const savedIds = getMylistIdsContainingTrack(song);
+    saveToMylistButton.hidden = false;
+    if (savedIds.length > 0) {
+        saveToMylistButton.classList.add("saved");
+        saveToMylistButton.textContent = `マイリスト保存済み (${savedIds.length})`;
+    } else {
+        saveToMylistButton.classList.remove("saved");
+        saveToMylistButton.textContent = "マイリストに保存";
+    }
+}
+
+async function loadMylists() {
+    try {
+        await nativeApi.waitUntilReady();
+        const list = await nativeApi.getMylists();
+        if (Array.isArray(list)) {
+            mylistsCache = list;
+            updateMylistsBadge();
+            updateSaveToMylistButton();
+        }
+    } catch (e) {
+        console.error("マイリストの読み込みに失敗しました:", e);
+    }
+    return mylistsCache;
+}
+
+function setSaveMylistError(message) {
+    if (!saveMylistError) return;
+    if (message) {
+        saveMylistError.textContent = message;
+        saveMylistError.hidden = false;
+    } else {
+        saveMylistError.textContent = "";
+        saveMylistError.hidden = true;
+    }
+}
+
+function renderSaveMylistChecklist() {
+    if (!saveMylistList) return;
+    saveMylistList.innerHTML = "";
+    const isEmpty = mylistsCache.length === 0;
+    if (saveMylistEmpty) saveMylistEmpty.hidden = !isEmpty;
+
+    for (const ml of mylistsCache) {
+        const label = document.createElement("label");
+        label.className = "save-mylist-item";
+
+        const left = document.createElement("span");
+        left.className = "save-mylist-item-left";
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.value = ml.id;
+        cb.checked = saveModalCheckedIds.has(ml.id);
+        cb.addEventListener("change", () => {
+            if (cb.checked) {
+                saveModalCheckedIds.add(ml.id);
+            } else {
+                saveModalCheckedIds.delete(ml.id);
+            }
+        });
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "save-mylist-item-name";
+        nameSpan.textContent = ml.name;
+
+        left.appendChild(cb);
+        left.appendChild(nameSpan);
+
+        const countSpan = document.createElement("span");
+        countSpan.className = "save-mylist-item-count";
+        const trackCount = Array.isArray(ml.tracks) ? ml.tracks.length : 0;
+        countSpan.textContent = `${trackCount}曲`;
+
+        label.appendChild(left);
+        label.appendChild(countSpan);
+        saveMylistList.appendChild(label);
+    }
+}
+
+async function openSaveMylistModal(track) {
+    if (!saveMylistModal || !track || isLoadingPlaylist) return;
+    await loadMylists();
+    saveModalTargetTrack = { ...track };
+    saveModalCheckedIds = new Set(getMylistIdsContainingTrack(track));
+    if (saveMylistTrackTitle) saveMylistTrackTitle.textContent = track.musicName || "（不明のタイトル）";
+    if (saveMylistTrackArtist) saveMylistTrackArtist.textContent = track.artistName || "（不明のアーティスト）";
+    if (saveMylistNewNameInput) saveMylistNewNameInput.value = "";
+    setSaveMylistError(null);
+    renderSaveMylistChecklist();
+    saveMylistModal.hidden = false;
+}
+
+function closeSaveMylistModal() {
+    if (!saveMylistModal) return;
+    setSaveMylistError(null);
+    saveMylistModal.hidden = true;
+    saveModalTargetTrack = null;
+}
+
+async function createMylistFromSaveModal() {
+    if (!saveMylistNewNameInput) return;
+    setSaveMylistError(null);
+    const name = String(saveMylistNewNameInput.value || "").trim();
+    if (!name) {
+        setSaveMylistError("マイリスト名を入力してください。");
+        return;
+    }
+    const res = await nativeApi.createMylist(name);
+    if (!res || !res.ok) {
+        setSaveMylistError(res?.error || "マイリストの作成に失敗しました。");
+        return;
+    }
+    if (Array.isArray(res.mylists)) mylistsCache = res.mylists;
+    if (res.mylist && res.mylist.id) {
+        saveModalCheckedIds.add(res.mylist.id);
+    }
+    saveMylistNewNameInput.value = "";
+    updateMylistsBadge();
+    renderSaveMylistChecklist();
+}
+
+async function applySaveMylistModal() {
+    if (!saveModalTargetTrack) return;
+    setSaveMylistError(null);
+    const res = await nativeApi.setTrackMylists(saveModalTargetTrack, Array.from(saveModalCheckedIds));
+    if (!res || !res.ok) {
+        setSaveMylistError(res?.error || "マイリストへの保存に失敗しました。");
+        return;
+    }
+    if (Array.isArray(res.mylists)) mylistsCache = res.mylists;
+    updateMylistsBadge();
+    updateSaveToMylistButton();
+    if (mylistManagerModal && !mylistManagerModal.hidden) {
+        renderMylistManager();
+    }
+    closeSaveMylistModal();
+}
+
+function setMylistManagerError(message) {
+    if (!mylistManagerError) return;
+    if (message) {
+        mylistManagerError.textContent = message;
+        mylistManagerError.hidden = false;
+    } else {
+        mylistManagerError.textContent = "";
+        mylistManagerError.hidden = true;
+    }
+}
+
+function hideMylistInlineEditors() {
+    if (mylistRenameForm) mylistRenameForm.hidden = true;
+    if (mylistTitleView) mylistTitleView.hidden = false;
+    if (mylistDeleteConfirm) mylistDeleteConfirm.hidden = true;
+}
+
+function renderMylistManager() {
+    if (!mylistSidebarList || !mylistDetailEmpty || !mylistDetailContent) return;
+
+    if (selectedMylistId && !mylistsCache.some((ml) => ml.id === selectedMylistId)) {
+        selectedMylistId = null;
+    }
+    if (!selectedMylistId && mylistsCache.length > 0) {
+        selectedMylistId = mylistsCache[0].id;
+    }
+
+    // 左ペイン描画
+    mylistSidebarList.innerHTML = "";
+    if (mylistSidebarEmpty) mylistSidebarEmpty.hidden = mylistsCache.length > 0;
+
+    for (const ml of mylistsCache) {
+        const li = document.createElement("li");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = ml.id === selectedMylistId ? "mylist-sidebar-item active" : "mylist-sidebar-item";
+        btn.addEventListener("click", () => {
+            selectedMylistId = ml.id;
+            setMylistManagerError(null);
+            hideMylistInlineEditors();
+            renderMylistManager();
+        });
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "mylist-sidebar-name";
+        nameSpan.textContent = ml.name;
+
+        const countSpan = document.createElement("span");
+        countSpan.className = "mylist-sidebar-count";
+        countSpan.textContent = `${Array.isArray(ml.tracks) ? ml.tracks.length : 0}曲`;
+
+        btn.appendChild(nameSpan);
+        btn.appendChild(countSpan);
+        li.appendChild(btn);
+        mylistSidebarList.appendChild(li);
+    }
+
+    // 右ペイン描画
+    const selected = mylistsCache.find((ml) => ml.id === selectedMylistId) || null;
+    if (!selected) {
+        mylistDetailEmpty.hidden = false;
+        mylistDetailContent.hidden = true;
+        return;
+    }
+
+    mylistDetailEmpty.hidden = true;
+    mylistDetailContent.hidden = false;
+
+    const tracks = Array.isArray(selected.tracks) ? selected.tracks : [];
+    if (mylistDetailTitle) mylistDetailTitle.textContent = selected.name;
+    if (mylistDetailCount) mylistDetailCount.textContent = `${tracks.length}曲`;
+    if (mylistPlayOrderButton) mylistPlayOrderButton.disabled = tracks.length === 0;
+    if (mylistPlayShuffleButton) mylistPlayShuffleButton.disabled = tracks.length === 0;
+
+    if (mylistTracksEmpty) mylistTracksEmpty.hidden = tracks.length > 0;
+    if (mylistTracksList) {
+        mylistTracksList.innerHTML = "";
+        for (let i = 0; i < tracks.length; i++) {
+            const tr = tracks[i];
+            const li = document.createElement("li");
+            li.className = "mylist-track-row";
+
+            const idxSpan = document.createElement("span");
+            idxSpan.className = "mylist-track-index";
+            idxSpan.textContent = String(i + 1);
+
+            const infoDiv = document.createElement("div");
+            infoDiv.className = "mylist-track-info";
+
+            const titleDiv = document.createElement("div");
+            titleDiv.className = "mylist-track-title";
+            titleDiv.textContent = tr.musicName || "（不明のタイトル）";
+
+            const metaDiv = document.createElement("div");
+            metaDiv.className = "mylist-track-meta";
+
+            const artistSpan = document.createElement("span");
+            artistSpan.className = "mylist-track-artist";
+            artistSpan.textContent = tr.artistName || "（不明のアーティスト）";
+
+            const pill = document.createElement("span");
+            const isYt = tr.service === "Youtube";
+            pill.className = `playlist-item-pill ${isYt ? "youtube" : "niconico"}`;
+            pill.textContent = isYt ? "YT" : "ニコ";
+
+            metaDiv.appendChild(pill);
+            metaDiv.appendChild(artistSpan);
+            infoDiv.appendChild(titleDiv);
+            infoDiv.appendChild(metaDiv);
+
+            const actionsDiv = document.createElement("div");
+            actionsDiv.className = "mylist-track-actions";
+
+            const playBtn = document.createElement("button");
+            playBtn.type = "button";
+            playBtn.className = "btn btn-primary btn-xs";
+            playBtn.textContent = "再生";
+            playBtn.addEventListener("click", () => {
+                startMylistPlayback(selected, { shuffle: false, startIndex: i });
+            });
+            actionsDiv.appendChild(playBtn);
+
+            if (tr.youtube_videoId) {
+                const ytBtn = document.createElement("button");
+                ytBtn.type = "button";
+                ytBtn.className = "btn btn-secondary btn-xs";
+                ytBtn.textContent = "YT";
+                ytBtn.title = "YouTubeで開く";
+                ytBtn.addEventListener("click", () => nativeApi.openUrl(`https://youtu.be/${tr.youtube_videoId}`));
+                actionsDiv.appendChild(ytBtn);
+            }
+            if (tr.niconico_videoId) {
+                const nicoBtn = document.createElement("button");
+                nicoBtn.type = "button";
+                nicoBtn.className = "btn btn-secondary btn-xs";
+                nicoBtn.textContent = "ニコ";
+                nicoBtn.title = "ニコニコ動画で開く";
+                nicoBtn.addEventListener("click", () => nativeApi.openUrl(`https://nico.ms/${tr.niconico_videoId}`));
+                actionsDiv.appendChild(nicoBtn);
+            }
+            if (tr.songId != null) {
+                const vdbBtn = document.createElement("button");
+                vdbBtn.type = "button";
+                vdbBtn.className = "btn btn-secondary btn-xs";
+                vdbBtn.textContent = "VocaDB";
+                vdbBtn.title = "VocaDBで開く";
+                vdbBtn.addEventListener("click", () => nativeApi.openUrl(`https://vocadb.net/S/${tr.songId}`));
+                actionsDiv.appendChild(vdbBtn);
+            }
+
+            const delBtn = document.createElement("button");
+            delBtn.type = "button";
+            delBtn.className = "btn btn-danger-ghost btn-xs";
+            delBtn.textContent = "削除";
+            delBtn.addEventListener("click", async () => {
+                const key = getTrackKey(tr);
+                if (!key) return;
+                setMylistManagerError(null);
+                const res = await nativeApi.removeTrackFromMylist(selected.id, key);
+                if (!res || !res.ok) {
+                    setMylistManagerError(res?.error || "楽曲の削除に失敗しました。");
+                    return;
+                }
+                if (Array.isArray(res.mylists)) mylistsCache = res.mylists;
+                updateMylistsBadge();
+                updateSaveToMylistButton();
+                renderMylistManager();
+            });
+            actionsDiv.appendChild(delBtn);
+
+            li.appendChild(idxSpan);
+            li.appendChild(infoDiv);
+            li.appendChild(actionsDiv);
+            mylistTracksList.appendChild(li);
+        }
+    }
+}
+
+async function openMylistManagerModal() {
+    if (!mylistManagerModal || isLoadingPlaylist) return;
+    setMylistManagerError(null);
+    hideMylistInlineEditors();
+    if (mylistCreateInput) mylistCreateInput.value = "";
+    await loadMylists();
+    renderMylistManager();
+    mylistManagerModal.hidden = false;
+}
+
+function closeMylistManagerModal() {
+    if (!mylistManagerModal) return;
+    setMylistManagerError(null);
+    hideMylistInlineEditors();
+    mylistManagerModal.hidden = true;
+}
+
+async function createMylistFromManager() {
+    if (!mylistCreateInput) return;
+    setMylistManagerError(null);
+    const name = String(mylistCreateInput.value || "").trim();
+    if (!name) {
+        setMylistManagerError("マイリスト名を入力してください。");
+        return;
+    }
+    const res = await nativeApi.createMylist(name);
+    if (!res || !res.ok) {
+        setMylistManagerError(res?.error || "マイリストの作成に失敗しました。");
+        return;
+    }
+    if (Array.isArray(res.mylists)) mylistsCache = res.mylists;
+    if (res.mylist && res.mylist.id) {
+        selectedMylistId = res.mylist.id;
+    }
+    mylistCreateInput.value = "";
+    hideMylistInlineEditors();
+    updateMylistsBadge();
+    renderMylistManager();
+}
+
+function shuffleTracksCopy(items) {
+    const arr = [...items];
+    for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+}
+
+async function startMylistPlayback(mylist, { shuffle = false, startIndex = 0 } = {}) {
+    if (!navigator.onLine) {
+        alert("インターネットに接続されていません。接続を確認してください。");
+        return;
+    }
+    if (!mylist || !Array.isArray(mylist.tracks) || mylist.tracks.length === 0) {
+        return;
+    }
+
+    let prepared = mylist.tracks.map((tr) => ({
+        songId: tr.songId ?? null,
+        songType: tr.songType ?? null,
+        musicName: tr.musicName || "（不明のタイトル）",
+        artistName: tr.artistName || "（不明のアーティスト）",
+        service: tr.service === "NicoNicoDouga" ? "NicoNicoDouga" : "Youtube",
+        youtube_videoId: tr.youtube_videoId || null,
+        youtube_views: tr.youtube_views ?? null,
+        niconico_videoId: tr.niconico_videoId || null,
+        niconico_views: tr.niconico_views ?? null,
+        niconico_views_is_realtime: Boolean(tr.niconico_views_is_realtime),
+        niconico_needs_view_filter: false,
+    }));
+
+    if (shuffle) {
+        prepared = shuffleTracksCopy(prepared);
+    } else if (startIndex > 0 && startIndex < prepared.length) {
+        prepared = [...prepared.slice(startIndex), ...prepared.slice(0, startIndex)];
+    }
+
+    closeMylistManagerModal();
+
+    const gen = ++playlistGeneration;
+    clearNicoClickTimer();
+    stopSeekbarPolling();
+    currentPlayToken++;
+    currentNicoFrame = null;
+    exitNicoStartupUI();
+    pendingYouTubeId = null;
+    finalCheckIndex = -1;
+    isAllChecked = false;
+    isAdvancing = false;
+    isPlaying = false;
+    isPaused = false;
+    activePlaylistSourceLabel = `マイリスト「${mylist.name}」`;
+
+    if (ytPlayer && isYtReady && typeof ytPlayer.stopVideo === "function") {
+        ytPlayer.stopVideo();
+    }
+    const nicoContainer = document.getElementById("nico-container");
+    if (nicoContainer) nicoContainer.innerHTML = "";
+
+    if (nextButton) nextButton.disabled = false;
+    setPlaylistLoadingState(true);
+    setStatusMessage(`マイリスト「${mylist.name}」の楽曲を確認しています...`);
+    renderPlaylist();
+
+    try {
+        await nativeApi.waitUntilReady();
+        if (gen !== playlistGeneration) return;
+
+        playlist = prepared;
+        await ensureTrackChecked(0, gen);
+        if (gen !== playlistGeneration) return;
+
+        if (!playlist || playlist.length === 0 || finalCheckIndex < 0) {
+            activePlaylistSourceLabel = null;
+            setStatusMessage(null);
+            alert("再生可能な楽曲が見つかりませんでした。");
+            return;
+        }
+
+        setStatusMessage(null);
+        currentIndex = 0;
+        if (idlePanel) idlePanel.hidden = true;
+        if (playerPanel) playerPanel.hidden = false;
+        renderPlaylist();
+        playCurrentSong();
+        checkAllTracks(gen);
+    } finally {
+        if (gen === playlistGeneration) {
+            setStatusMessage(null);
+            setPlaylistLoadingState(false);
+        }
+    }
+}
+
+// マイリスト関連イベントリスナー
+if (openMylistsButton) {
+    openMylistsButton.addEventListener("click", () => openMylistManagerModal());
+}
+if (saveToMylistButton) {
+    saveToMylistButton.addEventListener("click", () => {
+        const song = playlist[currentIndex];
+        if (song) openSaveMylistModal(song);
+    });
+}
+if (saveMylistCloseX) saveMylistCloseX.addEventListener("click", () => closeSaveMylistModal());
+if (saveMylistCancelButton) saveMylistCancelButton.addEventListener("click", () => closeSaveMylistModal());
+if (saveMylistCreateButton) saveMylistCreateButton.addEventListener("click", () => createMylistFromSaveModal());
+if (saveMylistApplyButton) saveMylistApplyButton.addEventListener("click", () => applySaveMylistModal());
+if (saveMylistNewNameInput) {
+    saveMylistNewNameInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            createMylistFromSaveModal();
+        }
+    });
+}
+if (saveMylistModal) {
+    saveMylistModal.addEventListener("click", (event) => {
+        if (event.target === saveMylistModal) closeSaveMylistModal();
+    });
+}
+
+if (mylistManagerCloseX) mylistManagerCloseX.addEventListener("click", () => closeMylistManagerModal());
+if (mylistManagerModal) {
+    mylistManagerModal.addEventListener("click", (event) => {
+        if (event.target === mylistManagerModal) closeMylistManagerModal();
+    });
+}
+if (mylistCreateButton) mylistCreateButton.addEventListener("click", () => createMylistFromManager());
+if (mylistCreateInput) {
+    mylistCreateInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            createMylistFromManager();
+        }
+    });
+}
+if (mylistPlayOrderButton) {
+    mylistPlayOrderButton.addEventListener("click", () => {
+        const selected = mylistsCache.find((ml) => ml.id === selectedMylistId);
+        if (selected) startMylistPlayback(selected, { shuffle: false, startIndex: 0 });
+    });
+}
+if (mylistPlayShuffleButton) {
+    mylistPlayShuffleButton.addEventListener("click", () => {
+        const selected = mylistsCache.find((ml) => ml.id === selectedMylistId);
+        if (selected) startMylistPlayback(selected, { shuffle: true, startIndex: 0 });
+    });
+}
+if (mylistRenameButton) {
+    mylistRenameButton.addEventListener("click", () => {
+        const selected = mylistsCache.find((ml) => ml.id === selectedMylistId);
+        if (!selected) return;
+        setMylistManagerError(null);
+        if (mylistDeleteConfirm) mylistDeleteConfirm.hidden = true;
+        if (mylistTitleView) mylistTitleView.hidden = true;
+        if (mylistRenameForm) mylistRenameForm.hidden = false;
+        if (mylistRenameInput) {
+            mylistRenameInput.value = selected.name;
+            if (typeof mylistRenameInput.focus === "function") mylistRenameInput.focus();
+        }
+    });
+}
+if (mylistRenameCancelButton) {
+    mylistRenameCancelButton.addEventListener("click", () => {
+        setMylistManagerError(null);
+        hideMylistInlineEditors();
+    });
+}
+async function submitMylistRename() {
+    if (!selectedMylistId || !mylistRenameInput) return;
+    setMylistManagerError(null);
+    const res = await nativeApi.renameMylist(selectedMylistId, mylistRenameInput.value);
+    if (!res || !res.ok) {
+        setMylistManagerError(res?.error || "マイリスト名の変更に失敗しました。");
+        return;
+    }
+    if (Array.isArray(res.mylists)) mylistsCache = res.mylists;
+    hideMylistInlineEditors();
+    updateMylistsBadge();
+    renderMylistManager();
+}
+if (mylistRenameSaveButton) mylistRenameSaveButton.addEventListener("click", () => submitMylistRename());
+if (mylistRenameInput) {
+    mylistRenameInput.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") {
+            event.preventDefault();
+            submitMylistRename();
+        }
+    });
+}
+if (mylistDeleteButton) {
+    mylistDeleteButton.addEventListener("click", () => {
+        const selected = mylistsCache.find((ml) => ml.id === selectedMylistId);
+        if (!selected) return;
+        setMylistManagerError(null);
+        if (mylistRenameForm) mylistRenameForm.hidden = true;
+        if (mylistTitleView) mylistTitleView.hidden = false;
+        if (mylistDeleteConfirmText) {
+            mylistDeleteConfirmText.textContent = `マイリスト「${selected.name}」を削除しますか？`;
+        }
+        if (mylistDeleteConfirm) mylistDeleteConfirm.hidden = false;
+    });
+}
+if (mylistDeleteCancelButton) {
+    mylistDeleteCancelButton.addEventListener("click", () => {
+        if (mylistDeleteConfirm) mylistDeleteConfirm.hidden = true;
+    });
+}
+if (mylistDeleteConfirmButton) {
+    mylistDeleteConfirmButton.addEventListener("click", async () => {
+        if (!selectedMylistId) return;
+        setMylistManagerError(null);
+        const res = await nativeApi.deleteMylist(selectedMylistId);
+        if (!res || !res.ok) {
+            setMylistManagerError(res?.error || "マイリストの削除に失敗しました。");
+            return;
+        }
+        if (Array.isArray(res.mylists)) mylistsCache = res.mylists;
+        selectedMylistId = mylistsCache.length > 0 ? mylistsCache[0].id : null;
+        hideMylistInlineEditors();
+        updateMylistsBadge();
+        updateSaveToMylistButton();
+        renderMylistManager();
     });
 }
 
@@ -1816,3 +2826,5 @@ renderPlaylist();
 updateSeekbarVisual(0, 0);
 updatePlayPauseButtonVisual();
 loadVoicebanks();
+loadMylists();
+loadFilterPresets();

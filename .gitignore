@@ -2,3 +2,5 @@
 test_ref/
 .env
 *.code-workspace
+mylists.json
+filter_presets.json
