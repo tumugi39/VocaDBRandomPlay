@@ -5,3 +5,5 @@ test_ref/
 mylists.json
 filter_presets.json
 settings.json
+build/
+dist/
