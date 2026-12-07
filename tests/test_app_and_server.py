@@ -130,7 +130,9 @@ class TestAppCrossPlatformAndSecurity(unittest.TestCase):
                 sys.modules[name] = mod
 
     def _import_app_with_stubs(self, platform_name: str = "win32", include_winrt: bool = True):
-        sys.modules["webview"] = types.ModuleType("webview")
+        fake_webview = types.ModuleType("webview")
+        fake_webview.Window = object
+        sys.modules["webview"] = fake_webview
         winrt_stubs, status_cls = _build_winrt_stubs()
         for k in list(winrt_stubs.keys()):
             if include_winrt:
