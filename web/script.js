@@ -1,46 +1,9 @@
-// --- ネイティブブリッジ層（デスクトップ pywebview / Android WebView 共通） ---
+// --- ネイティブブリッジ層（将来の Android / 別ランタイム移植を見据えて集約） ---
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function isPyWebViewRuntime() {
-    return Boolean(window.pywebview && window.pywebview.api);
-}
-
-function isAndroidRuntime() {
-    return Boolean(window.VocaDBAndroid);
-}
-
-async function callAndroidApi(method, payload = {}) {
-    const token = window.VocaDBAndroid && typeof window.VocaDBAndroid.getBridgeToken === "function"
-        ? window.VocaDBAndroid.getBridgeToken()
-        : "";
-    const resp = await fetch(`/api/${method}`, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-            "X-VocaDB-Token": token,
-        },
-        body: JSON.stringify(payload || {}),
-    });
-    if (!resp.ok) {
-        let errText = `HTTP ${resp.status}`;
-        try {
-            const errJson = await resp.json();
-            if (errJson && errJson.error) errText = errJson.error;
-        } catch (_) {
-            // ignore
-        }
-        throw new Error(errText);
-    }
-    return resp.json();
-}
-
-function getNicoAndroidPlayer() {
-    return isAndroidRuntime() && window.NicoAndroidPlayer ? window.NicoAndroidPlayer : null;
-}
 
 const nativeApi = {
     isAvailable() {
-        return isPyWebViewRuntime() || isAndroidRuntime();
+        return Boolean(window.pywebview && window.pywebview.api);
     },
     async waitUntilReady() {
         while (!this.isAvailable()) {
@@ -48,223 +11,167 @@ const nativeApi = {
         }
     },
     debugPrint(message) {
-        if (isPyWebViewRuntime() && window.pywebview.api.debug_print) {
+        if (this.isAvailable() && window.pywebview.api.debug_print) {
             window.pywebview.api.debug_print(message);
-        } else if (isAndroidRuntime() && window.VocaDBAndroid.debugPrint) {
-            window.VocaDBAndroid.debugPrint(String(message));
         } else {
             console.log(message);
         }
     },
     getVoicebanks() {
-        if (isPyWebViewRuntime() && window.pywebview.api.get_voicebanks) {
+        if (this.isAvailable() && window.pywebview.api.get_voicebanks) {
             return window.pywebview.api.get_voicebanks();
         }
-        if (isAndroidRuntime()) return callAndroidApi("get_voicebanks");
         return Promise.resolve([]);
     },
     getMylists() {
-        if (isPyWebViewRuntime() && window.pywebview.api.get_mylists) {
+        if (this.isAvailable() && window.pywebview.api.get_mylists) {
             return window.pywebview.api.get_mylists();
         }
-        if (isAndroidRuntime()) return callAndroidApi("get_mylists");
         return Promise.resolve([]);
     },
     createMylist(name) {
-        if (isPyWebViewRuntime() && window.pywebview.api.create_mylist) {
+        if (this.isAvailable() && window.pywebview.api.create_mylist) {
             return window.pywebview.api.create_mylist(name);
         }
-        if (isAndroidRuntime()) return callAndroidApi("create_mylist", { name });
         return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
     },
     renameMylist(mylistId, newName) {
-        if (isPyWebViewRuntime() && window.pywebview.api.rename_mylist) {
+        if (this.isAvailable() && window.pywebview.api.rename_mylist) {
             return window.pywebview.api.rename_mylist(mylistId, newName);
         }
-        if (isAndroidRuntime()) return callAndroidApi("rename_mylist", { mylistId, newName });
         return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
     },
     deleteMylist(mylistId) {
-        if (isPyWebViewRuntime() && window.pywebview.api.delete_mylist) {
+        if (this.isAvailable() && window.pywebview.api.delete_mylist) {
             return window.pywebview.api.delete_mylist(mylistId);
         }
-        if (isAndroidRuntime()) return callAndroidApi("delete_mylist", { mylistId });
         return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
     },
     setTrackMylists(track, mylistIds) {
-        if (isPyWebViewRuntime() && window.pywebview.api.set_track_mylists) {
+        if (this.isAvailable() && window.pywebview.api.set_track_mylists) {
             return window.pywebview.api.set_track_mylists(track, mylistIds);
         }
-        if (isAndroidRuntime()) return callAndroidApi("set_track_mylists", { track, mylistIds });
         return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
     },
     removeTrackFromMylist(mylistId, trackKey) {
-        if (isPyWebViewRuntime() && window.pywebview.api.remove_track_from_mylist) {
+        if (this.isAvailable() && window.pywebview.api.remove_track_from_mylist) {
             return window.pywebview.api.remove_track_from_mylist(mylistId, trackKey);
         }
-        if (isAndroidRuntime()) return callAndroidApi("remove_track_from_mylist", { mylistId, trackKey });
         return Promise.resolve({ ok: false, error: "マイリストAPIが利用できません" });
     },
     getFilterPresets() {
-        if (isPyWebViewRuntime() && window.pywebview.api.get_filter_presets) {
+        if (this.isAvailable() && window.pywebview.api.get_filter_presets) {
             return window.pywebview.api.get_filter_presets();
         }
-        if (isAndroidRuntime()) return callAndroidApi("get_filter_presets");
         return Promise.resolve([]);
     },
     saveFilterPreset(name, params) {
-        if (isPyWebViewRuntime() && window.pywebview.api.save_filter_preset) {
+        if (this.isAvailable() && window.pywebview.api.save_filter_preset) {
             return window.pywebview.api.save_filter_preset(name, params);
         }
-        if (isAndroidRuntime()) return callAndroidApi("save_filter_preset", { name, params });
         return Promise.resolve({ ok: false, error: "絞り込み条件保存APIが利用できません" });
     },
     updateFilterPreset(presetId, name = null, params = null) {
-        if (isPyWebViewRuntime() && window.pywebview.api.update_filter_preset) {
+        if (this.isAvailable() && window.pywebview.api.update_filter_preset) {
             return window.pywebview.api.update_filter_preset(presetId, name, params);
         }
-        if (isAndroidRuntime()) return callAndroidApi("update_filter_preset", { presetId, name, params });
         return Promise.resolve({ ok: false, error: "絞り込み条件保存APIが利用できません" });
     },
     deleteFilterPreset(presetId) {
-        if (isPyWebViewRuntime() && window.pywebview.api.delete_filter_preset) {
+        if (this.isAvailable() && window.pywebview.api.delete_filter_preset) {
             return window.pywebview.api.delete_filter_preset(presetId);
         }
-        if (isAndroidRuntime()) return callAndroidApi("delete_filter_preset", { presetId });
         return Promise.resolve({ ok: false, error: "絞り込み条件保存APIが利用できません" });
     },
     getApiKeyStatus() {
-        if (isPyWebViewRuntime() && window.pywebview.api.get_api_key_status) {
+        if (this.isAvailable() && window.pywebview.api.get_api_key_status) {
             return window.pywebview.api.get_api_key_status();
         }
-        if (isAndroidRuntime()) return callAndroidApi("get_api_key_status");
         return Promise.resolve({ configured: false, source: "none", masked: "", hasSavedKey: false });
     },
     saveYoutubeApiKey(apiKey) {
-        if (isPyWebViewRuntime() && window.pywebview.api.save_youtube_api_key) {
+        if (this.isAvailable() && window.pywebview.api.save_youtube_api_key) {
             return window.pywebview.api.save_youtube_api_key(apiKey);
         }
-        if (isAndroidRuntime()) return callAndroidApi("save_youtube_api_key", { apiKey });
         return Promise.resolve({ ok: false, error: "設定APIが利用できません" });
     },
     clearYoutubeApiKey() {
-        if (isPyWebViewRuntime() && window.pywebview.api.clear_youtube_api_key) {
+        if (this.isAvailable() && window.pywebview.api.clear_youtube_api_key) {
             return window.pywebview.api.clear_youtube_api_key();
         }
-        if (isAndroidRuntime()) return callAndroidApi("clear_youtube_api_key");
         return Promise.resolve({ ok: false, error: "設定APIが利用できません" });
     },
     getAppVersion() {
-        if (isPyWebViewRuntime() && window.pywebview.api.get_app_version) {
+        if (this.isAvailable() && window.pywebview.api.get_app_version) {
             return window.pywebview.api.get_app_version();
         }
-        if (isAndroidRuntime()) return callAndroidApi("get_app_version");
         return Promise.resolve("");
     },
     getNewPlaylist(params) {
-        if (isPyWebViewRuntime()) return window.pywebview.api.get_new_playlist(params);
-        if (isAndroidRuntime()) return callAndroidApi("get_new_playlist", { params });
-        return Promise.resolve({ data: [], error: "ネイティブAPIが利用できません", warnings: [] });
+        return window.pywebview.api.get_new_playlist(params);
     },
     checkNiconicoPlayable(videoId, isLink = false) {
-        if (isPyWebViewRuntime()) return window.pywebview.api.check_niconico_playable(videoId, isLink);
-        if (isAndroidRuntime()) return callAndroidApi("check_niconico_playable", { videoId, isLink });
-        return Promise.resolve({ isPlayable: false, reason: "ネイティブAPIが利用できません", views: null });
+        return window.pywebview.api.check_niconico_playable(videoId, isLink);
     },
-    async triggerNicoClick(cssX, cssY, isRetry = false) {
-        if (isPyWebViewRuntime()) return window.pywebview.api.trigger_nico_click(cssX, cssY, isRetry);
-        if (isAndroidRuntime()) {
-            const nicoPlayer = getNicoAndroidPlayer();
-            if (nicoPlayer && nicoPlayer.hasStarted()) {
-                return { ok: true, already_playing: true, reason: null };
-            }
-            if (nicoPlayer) nicoPlayer.play();
-            if (window.VocaDBAndroid.triggerNicoTap) {
-                window.VocaDBAndroid.triggerNicoTap(Number(cssX), Number(cssY));
-            }
-            await sleep(180);
-            return { ok: true, already_playing: Boolean(nicoPlayer && nicoPlayer.hasStarted()), reason: null };
-        }
-        return { ok: false, already_playing: false, reason: "未対応" };
+    triggerNicoClick(cssX, cssY, isRetry = false) {
+        return window.pywebview.api.trigger_nico_click(cssX, cssY, isRetry);
     },
     isNicoPlaying() {
-        if (isPyWebViewRuntime() && window.pywebview.api.is_nico_playing) {
+        if (this.isAvailable() && window.pywebview.api.is_nico_playing) {
             return window.pywebview.api.is_nico_playing();
         }
-        const nicoPlayer = getNicoAndroidPlayer();
-        if (nicoPlayer) return Promise.resolve(nicoPlayer.hasStarted());
         return Promise.resolve(false);
     },
     getNicoStartupState() {
-        if (isPyWebViewRuntime() && window.pywebview.api.get_nico_startup_state) {
+        if (this.isAvailable() && window.pywebview.api.get_nico_startup_state) {
             return window.pywebview.api.get_nico_startup_state();
         }
-        const nicoPlayer = getNicoAndroidPlayer();
-        if (nicoPlayer) return Promise.resolve(nicoPlayer.getStartupState());
         return Promise.resolve("idle");
     },
     armNicoManualStart() {
-        if (isPyWebViewRuntime() && window.pywebview.api.arm_nico_manual_start) {
+        if (this.isAvailable() && window.pywebview.api.arm_nico_manual_start) {
             return window.pywebview.api.arm_nico_manual_start();
         }
-        if (isAndroidRuntime()) return Promise.resolve(true);
         return Promise.resolve(false);
     },
     prepareNicoPlayback() {
-        if (isPyWebViewRuntime() && window.pywebview.api.prepare_nico_playback) {
+        if (this.isAvailable() && window.pywebview.api.prepare_nico_playback) {
             return window.pywebview.api.prepare_nico_playback();
-        }
-        const nicoPlayer = getNicoAndroidPlayer();
-        if (nicoPlayer) {
-            nicoPlayer.reset();
-            return Promise.resolve(true);
         }
         return Promise.resolve(false);
     },
     nicoPlay() {
-        if (isPyWebViewRuntime() && window.pywebview.api.nico_play) {
+        if (this.isAvailable() && window.pywebview.api.nico_play) {
             return window.pywebview.api.nico_play();
         }
-        const nicoPlayer = getNicoAndroidPlayer();
-        if (nicoPlayer) return Promise.resolve(nicoPlayer.play());
         return Promise.resolve(false);
     },
     nicoPause() {
-        if (isPyWebViewRuntime() && window.pywebview.api.nico_pause) {
+        if (this.isAvailable() && window.pywebview.api.nico_pause) {
             return window.pywebview.api.nico_pause();
         }
-        const nicoPlayer = getNicoAndroidPlayer();
-        if (nicoPlayer) return Promise.resolve(nicoPlayer.pause());
         return Promise.resolve(false);
     },
     nicoSeek(seconds) {
-        if (isPyWebViewRuntime() && window.pywebview.api.nico_seek) {
+        if (this.isAvailable() && window.pywebview.api.nico_seek) {
             return window.pywebview.api.nico_seek(seconds);
         }
-        const nicoPlayer = getNicoAndroidPlayer();
-        if (nicoPlayer) return Promise.resolve(nicoPlayer.seek(seconds));
         return Promise.resolve(false);
     },
     getNicoPlaybackState() {
-        if (isPyWebViewRuntime() && window.pywebview.api.get_nico_playback_state) {
+        if (this.isAvailable() && window.pywebview.api.get_nico_playback_state) {
             return window.pywebview.api.get_nico_playback_state();
         }
-        const nicoPlayer = getNicoAndroidPlayer();
-        if (nicoPlayer) return Promise.resolve(nicoPlayer.getPlaybackState());
         return Promise.resolve({ status: "idle", currentTime: 0, duration: 0, canSeek: false });
     },
     onPlayCurrentSong() {
-        if (isPyWebViewRuntime() && window.pywebview.api.on_play_current_song) {
+        if (this.isAvailable() && window.pywebview.api.on_play_current_song) {
             window.pywebview.api.on_play_current_song();
         }
-        const nicoPlayer = getNicoAndroidPlayer();
-        if (nicoPlayer) nicoPlayer.reset();
     },
     openUrl(url) {
-        if (isPyWebViewRuntime() && window.pywebview.api.open_url) {
+        if (this.isAvailable() && window.pywebview.api.open_url) {
             window.pywebview.api.open_url(url);
-        } else if (isAndroidRuntime() && window.VocaDBAndroid.openUrl) {
-            window.VocaDBAndroid.openUrl(url);
         }
     },
 };
@@ -949,15 +856,7 @@ async function sendNicoCenterClick(isRetry = false) {
     if (!frame || typeof frame.getBoundingClientRect !== "function") {
         return null;
     }
-    let rect = frame.getBoundingClientRect();
-    if (isAndroidRuntime() && typeof frame.scrollIntoView === "function") {
-        const vh = window.innerHeight || 0;
-        if (rect.top < 0 || (vh > 0 && rect.bottom > vh)) {
-            frame.scrollIntoView({ block: "center" });
-            await new Promise((r) => requestAnimationFrame(r));
-            rect = frame.getBoundingClientRect();
-        }
-    }
+    const rect = frame.getBoundingClientRect();
     if (!(rect.width > 0 && rect.height > 0)) {
         return null;
     }
@@ -965,16 +864,11 @@ async function sendNicoCenterClick(isRetry = false) {
     const cssY = rect.top + rect.height / 2;
     let res = null;
     if (playerShield && playerShield.style) playerShield.style.pointerEvents = "none";
-    if (isAndroidRuntime()) {
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    }
     try {
         res = await nativeApi.triggerNicoClick(cssX, cssY, isRetry);
     } finally {
         if (playerShield && playerShield.style) {
-            const nicoPlayer = getNicoAndroidPlayer();
-            const keepOpen = isNicoAwaitingManualStart || Boolean(nicoPlayer && !nicoPlayer.hasStarted());
-            playerShield.style.pointerEvents = keepOpen ? "none" : "auto";
+            playerShield.style.pointerEvents = isNicoAwaitingManualStart ? "none" : "auto";
         }
     }
     if (res && !res.ok && !res.already_playing) {
@@ -1610,42 +1504,34 @@ async function playNicoNico(videoId, playToken) {
     sandboxFrame.setAttribute("allowfullscreen", "");
     sandboxFrame.setAttribute("allow", "autoplay; fullscreen");
 
-    const nicoAndroidPlayer = getNicoAndroidPlayer();
-    if (nicoAndroidPlayer) {
-        if (playerShield && playerShield.style) {
-            playerShield.style.pointerEvents = "none";
-        }
-        nicoAndroidPlayer.mountIframe(sandboxFrame, safeVideoId, playToken);
-    } else {
-        sandboxFrame.srcdoc = `
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta name="referrer" content="no-referrer">
-                <style>
-                    html, body {
-                        margin: 0;
-                        padding: 0;
-                        width: 100%;
-                        height: 100%;
-                        overflow: hidden;
-                        background: #000;
-                    }
-                    iframe {
-                        width: 100% !important;
-                        height: 100% !important;
-                    }
-                </style>
-            </head>
-            <body>
-                <script
-                    src="https://embed.nicovideo.jp/watch/${safeVideoId}/script?w=${embedW}&h=${embedH}"
-                    referrerpolicy="no-referrer">
-                <\/script>
-            </body>
-            </html>
-        `;
-    }
+    sandboxFrame.srcdoc = `
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <meta name="referrer" content="no-referrer">
+            <style>
+                html, body {
+                    margin: 0;
+                    padding: 0;
+                    width: 100%;
+                    height: 100%;
+                    overflow: hidden;
+                    background: #000;
+                }
+                iframe {
+                    width: 100% !important;
+                    height: 100% !important;
+                }
+            </style>
+        </head>
+        <body>
+            <script
+                src="https://embed.nicovideo.jp/watch/${safeVideoId}/script?w=${embedW}&h=${embedH}"
+                referrerpolicy="no-referrer">
+            <\/script>
+        </body>
+        </html>
+    `;
 
     currentNicoFrame = sandboxFrame;
 
@@ -3213,53 +3099,6 @@ if (settingsYtApiKeyInput) {
 if (settingsModal) {
     settingsModal.addEventListener("click", (event) => {
         if (event.target === settingsModal) closeSettingsModal();
-    });
-}
-
-// Android 端末の戻るボタン用フック（モーダルが開いていれば閉じて true を返す）
-window.handleAndroidBack = () => {
-    if (settingsModal && !settingsModal.hidden) {
-        closeSettingsModal();
-        return true;
-    }
-    if (filterModal && !filterModal.hidden) {
-        closeFilterModal();
-        return true;
-    }
-    if (saveMylistModal && !saveMylistModal.hidden) {
-        closeSaveMylistModal();
-        return true;
-    }
-    if (mylistManagerModal && !mylistManagerModal.hidden) {
-        closeMylistManagerModal();
-        return true;
-    }
-    if (confirmModal && !confirmModal.hidden) {
-        confirmModal.hidden = true;
-        return true;
-    }
-    return false;
-};
-
-// Android 専用ニコニコプレイヤーモジュールが読み込まれている場合のみ接続
-const _nicoAndroidPlayer = getNicoAndroidPlayer();
-if (_nicoAndroidPlayer && typeof _nicoAndroidPlayer.init === "function") {
-    _nicoAndroidPlayer.init({
-        getCurrentPlayToken: () => currentPlayToken,
-        onDebug: (...args) => printDebug(...args),
-        onPlaying: () => {
-            isPaused = false;
-            clearNicoClickTimer();
-            exitNicoStartupUI();
-            updatePlayPauseButtonVisual();
-        },
-        onPaused: () => {
-            isPaused = true;
-            updatePlayPauseButtonVisual();
-        },
-        onEnded: () => {
-            nextSong();
-        },
     });
 }
 

@@ -8,18 +8,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const scriptPath = path.resolve(__dirname, "..", "web", "script.js");
 const scriptSource = fs.readFileSync(scriptPath, "utf-8");
-const androidNicoJsApiPath = path.resolve(
-    __dirname,
-    "..",
-    "android",
-    "app",
-    "src",
-    "main",
-    "assets",
-    "web",
-    "nico_android_jsapi.js",
-);
-const androidNicoJsApiSource = fs.readFileSync(androidNicoJsApiPath, "utf-8");
 
 function makeFakeElement(id = "", tagName = "div") {
     const classes = new Set();
@@ -98,7 +86,7 @@ function makeFakeElement(id = "", tagName = "div") {
     return el;
 }
 
-function createTestEnv(apiOverrides = {}, options = {}) {
+function createTestEnv(apiOverrides = {}) {
     const elements = new Map();
     const getEl = (id) => {
         if (!elements.has(id)) {
@@ -114,11 +102,8 @@ function createTestEnv(apiOverrides = {}, options = {}) {
         savedKeys: [],
         clearedCount: 0,
         openedUrls: [],
-        fetchCalls: [],
-        taps: [],
     };
 
-    const windowListeners = new Map();
     const pywebviewApi = {
         debug_print() {},
         get_voicebanks: async () => [],
@@ -159,18 +144,7 @@ function createTestEnv(apiOverrides = {}, options = {}) {
         getElementById: (id) => getEl(id),
         querySelectorAll: () => [],
         querySelector: () => null,
-        createElement: (tag) => {
-            const el = makeFakeElement("", tag);
-            if (tag.toLowerCase() === "iframe") {
-                el.postedMessages = [];
-                el.contentWindow = {
-                    postMessage(msg, origin) {
-                        el.postedMessages.push({ msg, origin });
-                    },
-                };
-            }
-            return el;
-        },
+        createElement: (tag) => makeFakeElement("", tag),
         createDocumentFragment: () => makeFakeElement("", "fragment"),
         addEventListener() {},
         head: makeFakeElement("head", "head"),
@@ -178,50 +152,15 @@ function createTestEnv(apiOverrides = {}, options = {}) {
     };
 
     const windowObj = {
-        pywebview: options.android ? undefined : { api: pywebviewApi },
-        VocaDBAndroid: options.android
-            ? {
-                getBridgeToken: () => "test-token-123",
-                debugPrint() {},
-                openUrl: (u) => { apiState.openedUrls.push(u); return true; },
-                triggerNicoTap: (x, y) => { apiState.taps.push({ x, y }); return true; },
-            }
-            : undefined,
-        addEventListener(type, fn) {
-            if (!windowListeners.has(type)) windowListeners.set(type, []);
-            windowListeners.get(type).push(fn);
-        },
+        pywebview: { api: pywebviewApi },
+        addEventListener() {},
         removeEventListener() {},
-        dispatchMessage(evt) {
-            (windowListeners.get("message") || []).forEach((fn) => fn(evt));
-        },
         YT: undefined,
-    };
-
-    const fakeFetch = async (url, init = {}) => {
-        apiState.fetchCalls.push({ url, init });
-        const method = String(url).replace(/^\/api\//, "");
-        const body = init.body ? JSON.parse(init.body) : {};
-        let result;
-        if (method === "get_voicebanks") result = await pywebviewApi.get_voicebanks();
-        else if (method === "get_mylists") result = await pywebviewApi.get_mylists();
-        else if (method === "get_filter_presets") result = await pywebviewApi.get_filter_presets();
-        else if (method === "get_api_key_status") result = await pywebviewApi.get_api_key_status();
-        else if (method === "get_app_version") result = await pywebviewApi.get_app_version();
-        else if (method === "save_youtube_api_key") result = await pywebviewApi.save_youtube_api_key(body.apiKey);
-        else if (method === "clear_youtube_api_key") result = await pywebviewApi.clear_youtube_api_key();
-        else result = {};
-        return {
-            ok: true,
-            status: 200,
-            json: async () => result,
-        };
     };
 
     const context = {
         window: windowObj,
         document,
-        fetch: fakeFetch,
         console,
         setTimeout,
         clearTimeout,
@@ -248,11 +187,8 @@ function createTestEnv(apiOverrides = {}, options = {}) {
     };
     context.globalThis = context;
     vm.createContext(context);
-    if (options.android) {
-        vm.runInContext(androidNicoJsApiSource, context, { filename: "android/nico_android_jsapi.js" });
-    }
     vm.runInContext(scriptSource, context, { filename: "web/script.js" });
-    return { context, elements, getEl, apiState, windowObj };
+    return { context, elements, getEl, apiState };
 }
 
 async function runTests() {
@@ -366,83 +302,6 @@ async function runTests() {
         `, context);
         assert.equal(idxAfter, 1);
         console.log("PASS: end-of-playlist navigation guard");
-    }
-
-    // 5. Android ブリッジ + 分離されたニコニコ jsapi=1 モジュール + handleAndroidBack
-    {
-        // PC 版の web/script.js に非公開 jsapi=1 ロジックが含まれていないこと
-        assert.equal(scriptSource.includes("jsapi=1"), false);
-        assert.equal(scriptSource.includes("playerStatusChange"), false);
-
-        const { context, getEl, apiState, windowObj } = createTestEnv({}, { android: true });
-        await new Promise((r) => setTimeout(r, 20));
-
-        // Android ブリッジ経由でバージョン・APIキー状態が取得されていること
-        assert.equal(getEl("settings-app-version").textContent, "v1.0.0");
-        assert.equal(getEl("play-button").disabled, true);
-        assert.ok(apiState.fetchCalls.some((c) => c.url === "/api/get_app_version" && c.init.headers["X-VocaDB-Token"] === "test-token-123"));
-
-        // APIキー保存が Android fetch 経由で動作すること
-        getEl("settings-yt-api-key-input").value = "AIzaAndroidKey_123456";
-        await vm.runInContext("saveSettingsApiKey()", context);
-        assert.equal(getEl("play-button").disabled, false);
-
-        // Android ニコニコ jsapi=1 iframe 生成 & postMessage 制御
-        let nextCalled = 0;
-        context.__androidNext = () => { nextCalled += 1; };
-        vm.runInContext(`
-            nextSong = () => { __androidNext(); };
-            currentPlayToken = 7;
-        `, context);
-        await vm.runInContext('playNicoNico("sm9", 7)', context);
-
-        const nicoContainer = getEl("nico-container");
-        assert.equal(nicoContainer.children.length, 1);
-        const frame = nicoContainer.children[0];
-        assert.equal(frame.src, "https://embed.nicovideo.jp/watch/sm9?jsapi=1&playerId=7");
-        assert.equal(frame.getAttribute("referrerpolicy"), "strict-origin-when-cross-origin");
-
-        // Android 再生開始前はシールドが透過（pointerEvents === "none"）で手動・自動タップ可能
-        const shield = getEl("player-interaction-shield");
-        assert.equal(shield.style.pointerEvents, "none");
-
-        // sendNicoCenterClick で合成タップが送出されること
-        await vm.runInContext("sendNicoCenterClick(false)", context);
-        assert.equal(apiState.taps.length, 1);
-        assert.equal(shield.style.pointerEvents, "none");
-
-        // playerStatusChange=2 (playing) & playerMetadataChange (ms 自動判定)
-        windowObj.dispatchMessage({
-            origin: "https://embed.nicovideo.jp",
-            data: { eventName: "playerStatusChange", playerId: "7", data: { playerStatus: 2 } },
-        });
-        assert.equal(shield.style.pointerEvents, "auto");
-        windowObj.dispatchMessage({
-            origin: "https://embed.nicovideo.jp",
-            data: { eventName: "playerMetadataChange", playerId: "7", data: { duration: 180000, currentTime: 30000 } },
-        });
-        const st = JSON.parse(JSON.stringify(await vm.runInContext("nativeApi.getNicoPlaybackState()", context)));
-        assert.equal(st.status, "playing");
-        assert.equal(st.duration, 180);
-        assert.equal(st.currentTime, 30);
-
-        // seek は検出した ms スケールで送信されること
-        await vm.runInContext("nativeApi.nicoSeek(45)", context);
-        assert.ok(frame.postedMessages.some((m) => m.msg.eventName === "seek" && m.msg.data.time === 45000));
-
-        // playerStatusChange=4 (ended) で nextSong() が呼ばれること
-        windowObj.dispatchMessage({
-            origin: "https://embed.nicovideo.jp",
-            data: { eventName: "playerStatusChange", playerId: "7", data: { playerStatus: 4 } },
-        });
-        assert.equal(nextCalled, 1);
-
-        // handleAndroidBack はモーダルが開いていれば閉じて true、なければ false
-        getEl("settings-modal").hidden = false;
-        assert.equal(windowObj.handleAndroidBack(), true);
-        assert.equal(getEl("settings-modal").hidden, true);
-        assert.equal(windowObj.handleAndroidBack(), false);
-        console.log("PASS: Android bridge, Niconico jsapi=1 & back button handler");
     }
 
     console.log("All frontend tests passed!");

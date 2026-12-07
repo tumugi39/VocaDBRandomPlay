@@ -50,9 +50,6 @@ VocaDB Public API を利用して VOCALOID / 合成音声楽曲を検索し、Yo
 ├── CHANGELOG.md            # バージョン別変更履歴
 ├── requirements.txt        # Python 依存パッケージ定義
 ├── .github/workflows/      # GitHub Actions（CI テスト・タグ push 時の Windows exe 自動リリース）
-├── android/                # Android 版（Kotlin + WebView、共通 web/ を Gradle で自動同梱）
-│   ├── app/src/main/java/com/vocadbrandomplay/
-│   └── app/src/main/assets/web/nico_android_jsapi.js  # Android 専用ニコニコ埋め込み jsapi=1 制御
 ├── web/
 │   ├── index.html          # メイン UI
 │   ├── styles.css          # スタイルシート
@@ -97,21 +94,6 @@ python -m unittest discover -s tests -v
 node tests/test_frontend.mjs
 ```
 
-## Android 版のビルド・実機インストール
-
-`android/` は Android Studio でそのまま開ける標準 Gradle プロジェクトです（ビルド時に共通の `web/` が自動でアセット同梱されます）。
-
-```powershell
-# Android JVM 単体テスト & Debug APK ビルド
-cd android
-.\gradlew.bat testDebugUnitTest assembleDebug
-
-# USB デバッグ接続した Android 実機へインストール
-adb install -r app\build\outputs\apk\debug\app-debug.apk
-```
-
-※ 環境変数 `JAVA_HOME` に JDK 17 以上（推奨 JDK 21）を設定してください。
-
 ## リリース・バージョン管理
 
 アプリのバージョンは [version.py](./version.py) の `APP_VERSION`（セマンティックバージョニング：`MAJOR.MINOR.PATCH`）で一元管理しています。
@@ -134,11 +116,10 @@ git push origin v1.0.0
 - [ニコニコ動画 スナップショット検索 API v2](https://site.nicovideo.jp/search-api-docs/snapshot) — ニコニコ動画の生存・再生数取得
 - [YouTube IFrame Player API](https://developers.google.com/youtube/iframe_api_reference?hl=ja) — YouTube プレイヤー制御
 - Windows Runtime `GlobalSystemMediaTransportControls`（GSMTC）＋ WebView2 CDP（Windows のみ）— ニコニコ動画埋め込みの再生開始・一時停止・シーク・終了検知
-- ニコニコ動画埋め込みプレイヤー JS API（`jsapi=1`・Android 版のみ）— Android WebView 上でのニコニコ動画制御・終了検知（[nico_android_jsapi.js](./android/app/src/main/assets/web/nico_android_jsapi.js) に分離）
 
 ## 設計・補足仕様
 
-- **PC 版では非公開 API は使用しません**（公開 API および埋め込み HTML の解析のみ使用）。Android 版のみニコニコ動画の再生制御に埋め込みプレイヤーの非公開APIである `jsapi=1`（`postMessage`）を使用しており、該当コードは [nico_android_jsapi.js](./android/app/src/main/assets/web/nico_android_jsapi.js) として PC 版の [web/script.js](./web/script.js) から分離しています。
+- 非公開 API は使用しません（公開 API および埋め込み HTML の解析のみ使用）。
 - ローカルファイル (`file://`) では YouTube IFrame Player API のリファラ制約で再生できないため、ローカル `http.server`（[server.py](./server.py)）で `web/` を配信しています。
 - 外部ブラウザ遷移時は許可ドメイン（YouTube / ニコニコ動画 / VocaDB）のみに制限し、埋め込み用 `videoId` はフロントエンド側で形式検証を行っています。
 - 将来的な PyInstaller exe 化（`sys._MEIPASS` / `sys.frozen` 分岐）および Android 等への移植を見据え、フロントエンドのネイティブ呼び出しは `nativeApi` ブリッジ層に集約しています。
