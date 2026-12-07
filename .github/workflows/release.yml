@@ -47,7 +47,7 @@ jobs:
 
       - name: Run tests
         run: |
-          python -m py_compile version.py app.py server.py vocadb_api.py mylist_store.py filter_preset_store.py settings_store.py
+          python -m py_compile log_utils.py version.py app.py server.py vocadb_api.py mylist_store.py filter_preset_store.py settings_store.py
           python -m unittest discover -s tests -v
           node --check web/script.js
           node tests/test_frontend.mjs

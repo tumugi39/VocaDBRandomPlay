@@ -32,7 +32,7 @@ jobs:
         run: python -m pip install --upgrade pip && pip install -r requirements.txt
 
       - name: Compile check Python modules
-        run: python -m py_compile version.py app.py server.py vocadb_api.py mylist_store.py filter_preset_store.py settings_store.py
+        run: python -m py_compile log_utils.py version.py app.py server.py vocadb_api.py mylist_store.py filter_preset_store.py settings_store.py
 
       - name: Run Python unit tests
         run: python -m unittest discover -s tests -v

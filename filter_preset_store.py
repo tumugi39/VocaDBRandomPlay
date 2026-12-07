@@ -6,6 +6,7 @@ import sys
 import threading
 import uuid
 
+from log_utils import safe_print
 from vocadb_api import VocaDBSearchParams, _is_date_only
 
 
@@ -97,7 +98,7 @@ class FilterPresetStore:
             with open(self._path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
             if not isinstance(raw, dict) or not isinstance(raw.get("presets"), list):
-                print(f"[警告] 絞り込み条件ファイルの形式が不正です: {self._path}")
+                safe_print(f"[警告] 絞り込み条件ファイルの形式が不正です: {self._path}")
                 return self._empty_data()
             presets = []
             for item in raw["presets"]:
@@ -116,7 +117,7 @@ class FilterPresetStore:
                 })
             return {"version": 1, "presets": presets}
         except Exception as e:
-            print(f"[警告] 絞り込み条件ファイルの読み込みに失敗しました: {e}")
+            safe_print(f"[警告] 絞り込み条件ファイルの読み込みに失敗しました: {e}")
             return self._empty_data()
 
     def _save_unlocked(self, data: dict) -> None:

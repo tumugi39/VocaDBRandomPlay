@@ -4,6 +4,8 @@ import re
 import sys
 import threading
 
+from log_utils import safe_print
+
 
 API_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_\-]{10,128}$")
 
@@ -50,13 +52,13 @@ class SettingsStore:
             with open(self._path, "r", encoding="utf-8") as f:
                 raw = json.load(f)
             if not isinstance(raw, dict):
-                print(f"[警告] 設定ファイルの形式が不正です: {self._path}")
+                safe_print(f"[警告] 設定ファイルの形式が不正です: {self._path}")
                 return self._empty_data()
             raw_key = raw.get("youtube_api_key")
             clean_key = str(raw_key).strip() if isinstance(raw_key, str) and raw_key.strip() else None
             return {"version": 1, "youtube_api_key": clean_key}
         except Exception as e:
-            print(f"[警告] 設定ファイルの読み込みに失敗しました: {e}")
+            safe_print(f"[警告] 設定ファイルの読み込みに失敗しました: {e}")
             return self._empty_data()
 
     def _save_unlocked(self, data: dict) -> None:
