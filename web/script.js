@@ -600,9 +600,23 @@ function renderFilterSummary() {
     }
 }
 
+function updateNavigationButtons() {
+    const hasTracks = Array.isArray(playlist) && playlist.length > 0;
+    if (prevButton) {
+        prevButton.disabled = !hasTracks || currentIndex <= 0;
+    }
+    if (nextButton) {
+        const atConfirmedEnd = !hasTracks || (isAllChecked && currentIndex >= playlist.length - 1);
+        nextButton.disabled = isAdvancing || atConfirmedEnd;
+    }
+}
+
 // --- 右側プレイリスト描画（検証済み楽曲 0 .. finalCheckIndex のみ表示） ---
 function renderPlaylist() {
-    if (!playlistListElement || !playlistEmptyElement || !playlistStatusElement) return;
+    if (!playlistListElement || !playlistEmptyElement || !playlistStatusElement) {
+        updateNavigationButtons();
+        return;
+    }
 
     const verifiedCount = finalCheckIndex >= 0 && playlist.length > 0
         ? Math.min(finalCheckIndex + 1, playlist.length)
@@ -614,6 +628,7 @@ function renderPlaylist() {
         playlistEmptyElement.hidden = false;
         playlistStatusElement.textContent = "未設定";
         if (clearPlaylistButton) clearPlaylistButton.hidden = true;
+        updateNavigationButtons();
         return;
     }
 
@@ -664,6 +679,8 @@ function renderPlaylist() {
         li.appendChild(btn);
         playlistListElement.appendChild(li);
     }
+
+    updateNavigationButtons();
 }
 
 // --- プレイリスト取得 ---
@@ -1030,6 +1047,9 @@ async function verifyNextTrack(gen) {
             }
 
             finalCheckIndex = index;
+            if (finalCheckIndex >= playlist.length - 1) {
+                isAllChecked = true;
+            }
             renderPlaylist();
             return true;
         } else {
@@ -1080,6 +1100,9 @@ async function verifyNextTrack(gen) {
                 }
             }
             finalCheckIndex = index;
+            if (finalCheckIndex >= playlist.length - 1) {
+                isAllChecked = true;
+            }
             renderPlaylist();
             return true;
         }
@@ -1216,9 +1239,6 @@ function playCurrentSong() {
     isPlaying = true;
     isPaused = false;
     updatePlayPauseButtonVisual();
-
-    if (prevButton) prevButton.disabled = currentIndex <= 0;
-    if (nextButton) nextButton.disabled = false;
 
     renderPlaylist();
     startSeekbarPolling(playToken);
@@ -1510,22 +1530,48 @@ async function playNicoNico(videoId, playToken) {
 }
 
 // --- 曲送り・曲戻し ---
-async function nextSong() {
-    if (isAdvancing) return;
+async function nextSong(options = {}) {
+    const isManual = Boolean(options && options.manual);
+    if (isAdvancing || !Array.isArray(playlist) || playlist.length === 0) return;
+
+    if (isManual && isAllChecked && currentIndex >= playlist.length - 1) {
+        updateNavigationButtons();
+        return;
+    }
 
     const gen = playlistGeneration;
     const targetIndex = currentIndex + 1;
 
     if (targetIndex > finalCheckIndex && !isAllChecked) {
         isAdvancing = true;
-        if (nextButton) nextButton.disabled = true;
+        updateNavigationButtons();
         try {
             await ensureTrackChecked(targetIndex, gen);
         } finally {
             isAdvancing = false;
-            if (nextButton) nextButton.disabled = false;
+            updateNavigationButtons();
         }
         if (gen !== playlistGeneration) return;
+    }
+
+    if (targetIndex >= playlist.length) {
+        isAllChecked = true;
+        if (isManual) {
+            renderPlaylist();
+            return;
+        }
+        // 自然終了時：最終曲を選択したまま安全に停止する（範囲外インデックスにしない）
+        currentIndex = Math.max(0, playlist.length - 1);
+        clearNicoClickTimer();
+        stopSeekbarPolling();
+        exitNicoStartupUI();
+        nativeApi.onPlayCurrentSong();
+        isPlaying = false;
+        isPaused = true;
+        updatePlayPauseButtonVisual();
+        renderPlaylist();
+        printDebug("プレイリスト終了！");
+        return;
     }
 
     currentIndex = targetIndex;
@@ -1533,6 +1579,10 @@ async function nextSong() {
 }
 
 function previousSong() {
+    if (!Array.isArray(playlist) || playlist.length === 0) return;
+    if (currentIndex >= playlist.length) {
+        currentIndex = playlist.length - 1;
+    }
     if (currentIndex > 0) {
         currentIndex--;
         playCurrentSong();
@@ -1552,7 +1602,7 @@ if (playPauseButton) {
     playPauseButton.addEventListener("click", () => togglePlayPause());
 }
 if (nextButton) {
-    nextButton.addEventListener("click", () => nextSong());
+    nextButton.addEventListener("click", () => nextSong({ manual: true }));
 }
 if (openYoutubeButton) {
     openYoutubeButton.addEventListener("click", () => openYouTube());
