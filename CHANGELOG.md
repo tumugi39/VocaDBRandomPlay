@@ -2,9 +2,14 @@
 
 このプロジェクトの主な変更履歴を [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) および [Semantic Versioning](https://semver.org/lang/ja/) に準拠して記録します。
 
-## [Unreleased]
+## [1.0.1] - 2026-12-08
+- このプロジェクトはこのバージョンで一旦完成とし、今後の開発は非公開のWeb版で行います。
 
-- Android 版の実装（計画は `test_ref/android_plan.md` に整理済み）
+### Added
+- Android 版の実装（あくまで個人プロジェクトです。また、非公開APIを使用しています）
+
+### Fixed
+- `out of scope (cover unifier)` (Tag ID: 6751) を絞り込み条件に関わらず除外する設定に変更
 
 ## [1.0.0] - 2026-12-07
 
