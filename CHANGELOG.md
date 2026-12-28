@@ -2,6 +2,13 @@
 
 このプロジェクトの主な変更履歴を [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/) および [Semantic Versioning](https://semver.org/lang/ja/) に準拠して記録します。
 
+## [1.0.2] - 2026-12-28
+
+### Fixed
+- VocaDB API のタグ除外パラメータを `excludedTagIds[0]` 形式から `excludedTagIds[]` 形式へ修正し、`out of scope (cover unifier)`（Tag ID: 6751）が実際に除外されるように改善
+- VocaDB 楽曲検索の初回総件数プローブで不要な `fields`・ソートを省略し、本取得リクエストで重複していた `getTotalCount=True` の解除および `fields="PVs,Artists"`・`sort="AdditionDate"` への軽量化を実施
+- VocaDB API 呼び出しのタイムアウト上限見直しおよび一時的なタイムアウト・5xx 応答に対するリトライを追加
+
 ## [1.0.1] - 2026-12-08
 - このプロジェクトはこのバージョンで一旦完成とし、今後の開発は非公開のWeb版で行います。
 

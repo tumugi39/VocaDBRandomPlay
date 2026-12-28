@@ -759,6 +759,33 @@ def _matches_view_range(
     return True
 
 
+def _vocadb_get_json(
+    url: str,
+    params: dict,
+    timeout: float,
+    max_retries: int = 2,
+) -> dict:
+    """VocaDB API へ GET リクエストを送り JSON を返す（一時的なタイムアウト / 5xx のみリトライ）"""
+    last_exc: Exception | None = None
+    for attempt in range(max_retries):
+        try:
+            response = requests.get(url, params=params, headers=HEADERS, timeout=timeout)
+            if response.status_code in (502, 503, 504) and attempt < max_retries - 1:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            response.raise_for_status()
+            return response.json()
+        except requests.exceptions.Timeout as e:
+            last_exc = e
+            if attempt < max_retries - 1:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise requests.exceptions.RequestException("VocaDB API request failed")
+
+
 def vocadb_search(
         search_params: VocaDBSearchParams = None,
         test: bool = False
@@ -771,8 +798,6 @@ def vocadb_search(
     Returns:
         dict: 検索結果のデータとエラー情報を含む辞書。データは "data" キーに、エラー情報は "error" キーに格納される。
     """
-    global HEADERS
-
     URL = "https://vocadb.net/api/songs"
 
     # 検索条件が指定されていない場合はデフォルト値を使用
@@ -784,16 +809,12 @@ def vocadb_search(
     onceFetchCount = 5 if test else 50 # 1回の検索で取得する件数（最大は100件、デバッグ用は5件、通常は50件）
     loopCount = 10 # 取得回数
 
-    # 2. 検索パラメータの設定
+    # 2. 検索パラメータの共通設定（プローブと本取得で不要な負荷を分離する）
     base_params = {
         "songTypes": ",".join(song_types),  # 曲タイプ（オリジナル、リミックス、リマスター）
         "childVoicebanks": True,  # 派生音源（Append, V4Xなど）も含める
         "onlyWithPvs": True, # PVがある曲のみ取得
-        "sort": "TagUsageCount", # 割とランダムなソート順になる「タグ使用回数」順にソート
-        "fields": "PVs,Artists,Tags,ReleaseEvent",  # 動画IDやタグ情報を含める
         "lang": "Japanese",  # 日本語名で取得
-        "maxResults": 1, # 初回は総ヒット件数を取得するために1件のみにする
-        "getTotalCount": True,  # 総ヒット件数も取得
     }
 
     if search_params.afterDate:
@@ -812,8 +833,7 @@ def vocadb_search(
         *(search_params.excludedTagIds or []),
     ]))
     if effective_excluded_tags:
-        for idx, tag_id in enumerate(effective_excluded_tags):
-            base_params[f"excludedTagIds[{idx}]"] = tag_id
+        base_params["excludedTagIds[]"] = effective_excluded_tags
         base_params["childTags"] = True  # 派生タグも除外する
 
     if search_params.releaseEventId:
@@ -841,12 +861,16 @@ def vocadb_search(
     try:
         active_groups: list[tuple[list[int], int]] = []
         for idx, group in enumerate(query_groups):
-            probe_params = base_params.copy()
+            # 総件数プローブ時は fields・ソートを省略して VocaDB 側の負荷を抑える
+            probe_params = {
+                **base_params,
+                "sort": "None",
+                "maxResults": 1,
+                "getTotalCount": True,
+            }
             if group:
                 probe_params["artistId[]"] = group
-            first_response = requests.get(URL, params=probe_params, headers=HEADERS, timeout=20)
-            first_response.raise_for_status()
-            result = first_response.json()
+            result = _vocadb_get_json(URL, probe_params, timeout=45)
             total_count = result.get("totalCount", 0)
             if total_count > 0:
                 active_groups.append((group, total_count))
@@ -862,10 +886,16 @@ def vocadb_search(
         merged_items: list[dict] = []
 
         for group, total_count, slots in allocated:
-            fetch_params = base_params.copy()
+            # 本取得では getTotalCount=False・必要最小限の fields のみ要求する
+            fetch_params = {
+                **base_params,
+                "sort": "AdditionDate",
+                "fields": "PVs,Artists",
+                "maxResults": onceFetchCount,
+                "getTotalCount": False,
+            }
             if group:
                 fetch_params["artistId[]"] = group
-            fetch_params["maxResults"] = onceFetchCount
 
             offset_flag = False
             if total_count >= slots * onceFetchCount:
@@ -889,10 +919,7 @@ def vocadb_search(
                     offset = offsets[offset_count]
 
                 fetch_params["start"] = offset
-                response = requests.get(URL, params=fetch_params, headers=HEADERS, timeout=20)
-                response.raise_for_status()
-
-                data = response.json()
+                data = _vocadb_get_json(URL, fetch_params, timeout=30)
                 items = data.get("items")
                 if not items:
                     break

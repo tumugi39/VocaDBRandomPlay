@@ -189,28 +189,54 @@ class TestVocaDBSearch(unittest.TestCase):
         self.assertIsNone(res["error"])
         self.assertEqual(len(res["data"]), 1)
         first = captured_params[0]
+        second = captured_params[1]
         self.assertEqual(first["beforeDate"], "2024-05-11T00:00:00")
-        self.assertEqual(first["excludedTagIds[0]"], 6751)
-        self.assertEqual(first["excludedTagIds[1]"], 100)
-        self.assertEqual(first["excludedTagIds[2]"], 200)
-        self.assertNotIn("excludedTagIds[]", first)
+        self.assertEqual(first["excludedTagIds[]"], [6751, 100, 200])
+        self.assertNotIn("excludedTagIds[0]", first)
         self.assertTrue(first["childTags"])
         self.assertEqual(first["pvServices"], "NicoNicoDouga")
+        # プローブは fields 省略・sort=None・getTotalCount=True
+        self.assertNotIn("fields", first)
+        self.assertEqual(first["sort"], "None")
+        self.assertTrue(first["getTotalCount"])
+        # 本取得は getTotalCount=False・PVs,Artists のみ・AdditionDate
+        self.assertEqual(second["fields"], "PVs,Artists")
+        self.assertEqual(second["sort"], "AdditionDate")
+        self.assertFalse(second["getTotalCount"])
 
         # excludedTagIds 未指定時でも 6751 が自動除外され、重複指定時も重複しない
         captured_params.clear()
         with patch.object(vocadb_api.requests, "get", side_effect=fake_get):
             vocadb_api.vocadb_search(vocadb_api.VocaDBSearchParams(), test=True)
-        self.assertEqual(captured_params[0]["excludedTagIds[0]"], 6751)
-        self.assertNotIn("excludedTagIds[1]", captured_params[0])
-        self.assertNotIn("excludedTagIds[]", captured_params[0])
+        self.assertEqual(captured_params[0]["excludedTagIds[]"], [6751])
+        self.assertNotIn("excludedTagIds[0]", captured_params[0])
         self.assertTrue(captured_params[0]["childTags"])
 
         captured_params.clear()
         with patch.object(vocadb_api.requests, "get", side_effect=fake_get):
             vocadb_api.vocadb_search(vocadb_api.VocaDBSearchParams.from_dict({"excludedTagIds": [6751]}), test=True)
-        self.assertEqual(captured_params[0]["excludedTagIds[0]"], 6751)
-        self.assertNotIn("excludedTagIds[1]", captured_params[0])
+        self.assertEqual(captured_params[0]["excludedTagIds[]"], [6751])
+
+    def test_vocadb_search_retries_on_transient_timeout(self):
+        attempts = {"count": 0}
+
+        def flaky_get(url, params=None, headers=None, timeout=None):
+            attempts["count"] += 1
+            if attempts["count"] == 1:
+                raise requests.exceptions.ReadTimeout("timed out")
+            if params.get("maxResults") == 1:
+                return _mock_json_response({"totalCount": 1, "items": []})
+            return _mock_json_response({"items": [_make_song(99, yt_id="abc12345678")]})
+
+        with (
+            patch.object(vocadb_api.requests, "get", side_effect=flaky_get),
+            patch.object(vocadb_api.time, "sleep", return_value=None),
+        ):
+            res = vocadb_api.vocadb_search(vocadb_api.VocaDBSearchParams(), test=True)
+
+        self.assertIsNone(res["error"])
+        self.assertEqual(len(res["data"]), 1)
+        self.assertEqual(attempts["count"], 3)
 
     def test_or_mode_dedupes_and_uses_artist_id_array(self):
         captured_artists = []
